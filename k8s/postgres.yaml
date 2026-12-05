@@ -29,6 +29,20 @@ spec:
       labels:
         app: postgres
     spec:
+      # Start as the postgres user instead of starting as root and dropping to
+      # it. The image's entrypoint only calls `su-exec postgres ...` when it
+      # finds itself running as root, and on 2026-12-05 that call began to spin
+      # forever: the first boot into kernel 7.0.0-44 left su-exec stuck before
+      # it ever exec'd Postgres. Both this database and StagePath's died the
+      # same minute, logged nothing at all (there was no Postgres yet to log),
+      # and were killed by the liveness probe every 60s for eight hours.
+      #
+      # Running as 70 skips that branch entirely. 70 is the postgres uid inside
+      # the image and already owns PGDATA, so no data is converted or moved.
+      securityContext:
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
       containers:
         - name: postgres
           image: postgres:16-alpine

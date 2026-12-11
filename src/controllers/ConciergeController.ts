@@ -1,6 +1,7 @@
 import { Response } from "express";
 import { AuthRequest } from "../middleware/role-middleware";
 import { conciergeService } from "../services/concierge-service";
+import { catalogueImportService } from "../services/catalogue-import-service";
 import { createServiceLogger } from "../utils/logger";
 
 const log = createServiceLogger("ConciergeController");
@@ -110,4 +111,46 @@ export class ConciergeController {
             return res.status(500).json({ message: "Internal server error" });
         }
     };
+    /**
+     * Import one store's scraped catalogue.
+     *
+     * Takes an Apify export that has already been normalised to
+     * { externalId, name, price, ... }. The shape is deliberately narrow:
+     * whatever an actor emits is reshaped outside, so a change at a store's
+     * end breaks an import run rather than this endpoint.
+     */
+    importCatalogue = async (req: AuthRequest, res: Response) => {
+        try {
+            const result = await catalogueImportService.importStore({
+                merchantId: req.body.merchantId,
+                storeZipCode: req.body.storeZipCode,
+                storeAddress: req.body.storeAddress,
+                priceBufferPercent: req.body.priceBufferPercent,
+                currency: req.body.currency,
+                products: req.body.products,
+                rows: req.body.rows,
+                dryRun: req.body.dryRun === true,
+            });
+            return res.json({
+                message: result.dryRun ? "Dry run only, nothing saved" : "Catalogue imported",
+                ...result,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            // Everything the service throws is something the operator can fix
+            // by changing the file or the form.
+            if (
+                message.includes("required") ||
+                message.includes("must be") ||
+                message.includes("not found") ||
+                message.includes("No products") ||
+                message.includes("Too many")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error importing catalogue", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
 }

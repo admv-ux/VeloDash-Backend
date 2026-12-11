@@ -1750,4 +1750,8 @@ router.get("/concierge/queue", adminRole, conciergeController.getQueue);
 router.post("/concierge/orders/:id/ordered", adminRole, conciergeController.markOrdered);
 router.post("/concierge/orders/:id/ready", adminRole, conciergeController.markReady);
 
+// Scraped store catalogues, already normalised. Idempotent per item: a
+// re-import refreshes prices rather than duplicating the shelf.
+router.post("/concierge/import", adminRole, conciergeController.importCatalogue);
+
 export default router;

@@ -17,6 +17,9 @@ export interface ProductOrderCheckoutInput {
     customerNote?: string;
     phoneNumber?: string;
     requireDeliveryCode?: boolean;
+    /** Concierge pickup stores only. ISO-8601. */
+    deliveryWindowStart?: string;
+    deliveryWindowEnd?: string;
 }
 
 export interface ProductOrderWithDeliveryCheckoutInput {
@@ -77,6 +80,8 @@ export class CheckoutService {
                 customerNote: input.customerNote,
                 phoneNumber: input.phoneNumber,
                 requireDeliveryCode: input.requireDeliveryCode,
+                deliveryWindowStart: input.deliveryWindowStart,
+                deliveryWindowEnd: input.deliveryWindowEnd,
             });
             return {
                 kind: input.kind,

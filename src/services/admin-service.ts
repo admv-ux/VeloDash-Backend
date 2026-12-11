@@ -3,7 +3,7 @@ import { Between, In, ILike, IsNull, Not, LessThan, EntityManager } from "typeor
 import { Order, OrderStatus, OrderPaymentStatus, OrderCancelledBy, DeliveryType } from "../models/order";
 import { OrderStatusHistory } from "../models/order-status-history";
 import { Product } from "../models/product";
-import { MerchantProfile, MerchantVerificationStatus } from "../models/merchant-profile";
+import { FulfillmentType, MerchantProfile, MerchantVerificationStatus } from "../models/merchant-profile";
 import { MerchantStats } from "../models/merchant-stats";
 import { PlatformSettings } from "../models/platform-settings";
 import { User, UserStatus } from "../models/user";
@@ -1400,7 +1400,9 @@ export class AdminService {
         });
         if (!profile) throw new Error("Merchant not found");
 
-        // Fields admin can update to clean up unauthorized marketing
+        // Fields admin can update to clean up unauthorized marketing, plus
+        // the fulfilment settings, which only an admin may ever set: a store
+        // cannot declare itself one we buy from.
         const allowedFields: (keyof MerchantProfile)[] = [
             "businessName",
             "description",
@@ -1409,7 +1411,38 @@ export class AdminService {
             "address",
             "businessEmail",
             "businessPhone",
+            "fulfillmentType",
+            "storeZipCode",
+            "storePickupAddress",
+            "conciergePrepMinutes",
         ];
+
+        if (
+            data.fulfillmentType !== undefined &&
+            !Object.values(FulfillmentType).includes(data.fulfillmentType)
+        ) {
+            throw new Error(
+                `fulfillmentType must be one of: ${Object.values(FulfillmentType).join(", ")}`,
+            );
+        }
+
+        // Without a zip, dispatch cannot give local drivers first refusal and
+        // the release step refuses the order anyway. Catching it here means
+        // the failure lands on the person setting the store up, not on an
+        // operator holding a packed order.
+        const nextType = data.fulfillmentType ?? profile.fulfillmentType;
+        const nextZip = data.storeZipCode ?? profile.storeZipCode;
+        if (nextType === FulfillmentType.CONCIERGE_PICKUP && !nextZip) {
+            throw new Error("A concierge pickup store needs a store zip code");
+        }
+
+        if (data.conciergePrepMinutes !== undefined) {
+            const minutes = Number(data.conciergePrepMinutes);
+            if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440) {
+                throw new Error("conciergePrepMinutes must be between 0 and 1440");
+            }
+            data.conciergePrepMinutes = minutes;
+        }
 
         for (const field of allowedFields) {
             if (data[field] !== undefined) {

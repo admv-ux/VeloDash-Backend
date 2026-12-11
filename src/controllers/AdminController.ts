@@ -108,6 +108,10 @@ export class AdminController {
                 status: m.status,
                 logo_url: m.coverImageUrl,
                 created_date: m.user?.createdAt || m.createdAt,
+                fulfillmentType: m.fulfillmentType,
+                storeZipCode: m.storeZipCode,
+                storePickupAddress: m.storePickupAddress,
+                conciergePrepMinutes: m.conciergePrepMinutes,
             })));
         } catch (error) {
             log.error("Error fetching merchants:", error);
@@ -136,6 +140,10 @@ export class AdminController {
                 commission_rate: merchant.commissionRate,
                 address: merchant.address,
                 created_date: merchant.user?.createdAt || merchant.createdAt,
+                fulfillmentType: merchant.fulfillmentType,
+                storeZipCode: merchant.storeZipCode,
+                storePickupAddress: merchant.storePickupAddress,
+                conciergePrepMinutes: merchant.conciergePrepMinutes,
             });
         } catch (error) {
             log.error("Error fetching merchant by ID:", error);
@@ -828,6 +836,11 @@ export class AdminController {
         } catch (error) {
             const msg = (error as Error).message;
             if (msg.includes("not found")) return res.status(404).json({ message: msg });
+            // Fulfilment validation: things the admin can fix by typing
+            // something different, so the reason goes back rather than a 500.
+            if (msg.includes("must be") || msg.includes("needs a store zip")) {
+                return res.status(400).json({ message: msg });
+            }
             log.error("Error updating merchant profile", { error: msg });
             return res.status(500).json({ message: "Internal server error" });
         }

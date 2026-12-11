@@ -54,6 +54,7 @@ import identityRoutes from "./routes/identityRoutes";
 import checkoutRoutes from "./routes/checkoutRoutes";
 import supabaseRoutes from "./routes/supabaseRoutes";
 import shopRoutes from "./routes/shopRoutes";
+import appearanceRoutes from "./routes/appearanceRoutes";
 
 
 const app = express();
@@ -124,6 +125,9 @@ app.use(`/${PUBLIC_BUCKET}`, publicAssetRoutes);
 RATE_LIMITED_AUTH_PATHS.forEach(p => app.use(p, otpLimiter));
 // Public storefront: no API key, no auth. Browsing must not need an account.
 app.use("/api/v1/shop", shopRoutes);
+// Public: the storefront and the app read their palette here before they
+// know who is looking, so it sits alongside the open catalogue.
+app.use("/api/v1/appearance", appearanceRoutes);
 
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/profile", profileRoutes);

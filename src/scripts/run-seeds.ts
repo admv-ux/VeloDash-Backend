@@ -7,6 +7,7 @@ import { syncNotificationTypeEnum } from "./sync-notification-enum";
 import { syncServiceBookingStatusEnum } from "./sync-service-booking-enum";
 import { syncOrderStatusEnum } from "./sync-order-status-enum";
 import { backfillProductImages } from "./backfill-product-images";
+import { appearanceService } from "../services/appearance-service";
 
 /**
  * Run all essential seed scripts once on server boot.
@@ -32,6 +33,9 @@ export async function runSeeds(): Promise<void> {
         ["notification-enum", () => syncNotificationTypeEnum(true)],
         ["service-booking-enum", () => syncServiceBookingStatusEnum(true)],
         ["order-status-enum", () => syncOrderStatusEnum(true)],
+        // The holiday set every market starts with. Find-or-create by key,
+        // so an edit made in the dashboard is never written back over.
+        ["site-seasons", () => appearanceService.seedDefaults()],
     ];
     // Placeholder images for blank products are OPT-IN only. Merchants list products
     // with (or without) their own images, and new listings must never be switched to

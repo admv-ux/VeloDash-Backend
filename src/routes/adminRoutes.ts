@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { AdminController } from "../controllers/AdminController";
 import { AdminShopController } from "../controllers/AdminShopController";
+import { AppearanceController } from "../controllers/AppearanceController";
 import { apiKeyMiddleware } from "../middleware/api-key-middleware";
 import { requireRole } from "../middleware/role-middleware";
 import { validate, body } from "../middleware/validate";
@@ -9,6 +10,7 @@ import { OrderStatus } from "../models/order";
 const router = Router();
 const adminController = new AdminController();
 const adminShopController = new AdminShopController();
+const appearanceController = new AppearanceController();
 
 // All admin routes require API Key and Admin Role
 router.use(apiKeyMiddleware);
@@ -1719,5 +1721,20 @@ router.post("/shop/orders/:id/fulfill", adminRole, adminShopController.fulfillOr
 router.post("/shop/orders/:id/refresh", adminRole, adminShopController.refreshOrder);
 router.get("/shop/merchant-applications", adminRole, adminShopController.listApplications);
 router.patch("/shop/merchant-applications/:id", adminRole, adminShopController.updateApplication);
+
+// ────────────────────────────────────────────────────────────────
+//  Appearance: seasonal themes and maintenance mode
+// ────────────────────────────────────────────────────────────────
+
+// One screen reads everything it needs: the global settings, every season,
+// which season is live right now, and the valid values for each dropdown.
+router.get("/appearance", adminRole, appearanceController.getSettings);
+router.put("/appearance", adminRole, appearanceController.updateSettings);
+
+router.get("/appearance/seasons", adminRole, appearanceController.listSeasons);
+router.post("/appearance/seasons", adminRole, appearanceController.createSeason);
+router.put("/appearance/seasons/:id", adminRole, appearanceController.updateSeason);
+router.delete("/appearance/seasons/:id", adminRole, appearanceController.deleteSeason);
+router.post("/appearance/seed", adminRole, appearanceController.seedDefaults);
 
 export default router;

@@ -26,6 +26,14 @@ const DELIVERY_CODE_ATTEMPTS_KEY = (orderId: string) => `delivery:code:attempts:
 const MAX_CODE_ATTEMPTS = 5;
 const CODE_ATTEMPTS_TTL = 3600;
 
+/**
+ * How long drivers in the store's own zip get a concierge pickup to
+ * themselves before it opens to everyone in radius. Five minutes, per the
+ * brief: long enough to matter, short enough that a quiet zip does not
+ * strand the order.
+ */
+const LOCAL_FIRST_REFUSAL_MS = 5 * 60_000;
+
 // ── Result Types ────────────────────────────────────────────────────
 
 export interface AvailableDelivery {
@@ -44,6 +52,20 @@ export interface AvailableDelivery {
     createdAt: Date;
     /** Minimum vehicle tier this order needs (drives the job-card badge). */
     requiredVehicleTier: string | null;
+
+    // ── Concierge pickup ──
+    // Set only on orders from a store we buy from rather than one that sells
+    // through us. The driver quotes the code at the counter and collects a
+    // bag that is already paid for, so the card has to carry these.
+    isConciergePickup: boolean;
+    storeZipCode: string | null;
+    storeAddress: string | null;
+    conciergeConfirmationCode: string | null;
+    conciergePickupName: string | null;
+    conciergePickupInstructions: string | null;
+    /** The two hour slot the customer chose, if this is a concierge order. */
+    deliveryWindowStart: Date | null;
+    deliveryWindowEnd: Date | null;
 }
 
 // ── Service ─────────────────────────────────────────────────────────
@@ -88,6 +110,7 @@ export class DeliveryService {
         // need an SUV must never surface to a bike rider.
         const driverProfile = await this.driverProfileRepo.findOne({ where: { userId: driverId } });
         const driverVehicle = driverProfile?.vehicleType || null;
+        const driverZip = driverProfile?.zipCode?.trim() || null;
 
         // Resolve the driver's live location. The app may not send it, so fall back
         // to the Redis geo the driver streams while online. Without a location we
@@ -123,6 +146,18 @@ export class DeliveryService {
             // Skip loads this driver's vehicle cannot carry.
             if (!vehicleMeetsTier(driverVehicle, order.requiredVehicleTier)) continue;
 
+            // A concierge pickup goes to drivers in the store's own zip
+            // first, so nobody drives across a city to a curbside bay. After
+            // the head start it opens to everyone in radius, because an
+            // unclaimed job helps no one.
+            const isConcierge = !!order.storeZipCode;
+            if (isConcierge && driverZip !== order.storeZipCode) {
+                const releasedAt = order.readyAt ?? order.createdAt;
+                const headStartOver =
+                    Date.now() - new Date(releasedAt).getTime() >= LOCAL_FIRST_REFUSAL_MS;
+                if (!headStartOver) continue;
+            }
+
             // Merchant profile is already left-joined above (businessName + coords),
             // so read it from the loaded relation instead of a per-row query (N+1).
             const merchantProfile = order.merchant?.merchantProfile;
@@ -155,6 +190,14 @@ export class DeliveryService {
                 currency: order.currency || "GHS",
                 createdAt: order.createdAt,
                 requiredVehicleTier: order.requiredVehicleTier,
+                isConciergePickup: isConcierge,
+                storeZipCode: order.storeZipCode,
+                storeAddress: order.storeAddress,
+                conciergeConfirmationCode: order.conciergeConfirmationCode,
+                conciergePickupName: order.conciergePickupName,
+                conciergePickupInstructions: order.conciergePickupInstructions,
+                deliveryWindowStart: order.deliveryWindowStart,
+                deliveryWindowEnd: order.deliveryWindowEnd,
             });
         }
 

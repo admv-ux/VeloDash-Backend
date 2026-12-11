@@ -261,6 +261,20 @@ router.post("/checkout", buyerRole, validate([
  *                 limit:
  *                   type: integer
  */
+/**
+ * @openapi
+ * /marketplace/orders/stores/{merchantId}/delivery-windows:
+ *   get:
+ *     tags: [Marketplace Orders]
+ *     summary: Two hour delivery windows for a concierge pickup store
+ *     description: >
+ *       Returns required=false and an empty list for a normal merchant, so
+ *       the checkout screen can ask unconditionally.
+ *     responses:
+ *       200: { description: Selectable windows }
+ */
+router.get("/stores/:merchantId/delivery-windows", buyerRole, orderController.getDeliveryWindows);
+
 router.get("/", buyerRole, orderController.getMyOrders);
 
 // ════════════════════════════════════════════════════════════════════

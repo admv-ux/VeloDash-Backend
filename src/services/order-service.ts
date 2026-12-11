@@ -8,7 +8,7 @@ import { Product } from "../models/product";
 import { computeRequiredVehicleTier } from "../utils/vehicle-tier";
 import { User } from "../models/user";
 import { PlatformSettings } from "../models/platform-settings";
-import { MerchantProfile } from "../models/merchant-profile";
+import { MerchantProfile, FulfillmentType } from "../models/merchant-profile";
 import { MerchantStats } from "../models/merchant-stats";
 import { WalletService } from "./wallet-service";
 import { PromoCode, PromoApplicableTo } from "../models/promo-code";
@@ -22,6 +22,7 @@ import { NotificationType } from "../models/notification";
 import { PaymentRecordStatus } from "../models/payment";
 import { redis } from "../utils/redis";
 import { createServiceLogger } from "../utils/logger";
+import { conciergeService, isWindowAcceptable, DEFAULT_PREP_MINUTES } from "./concierge-service";
 import { orderEventsTotal, cartEventsTotal } from "../utils/metrics";
 import { formatCurrency, currencyForCountry, processingFeeFor } from "../utils/currency";
 import { isAfricanCountry } from "./payment/payment-provider-registry";
@@ -74,6 +75,14 @@ export interface CheckoutInput {
     phoneNumber?: string;
     /** Ignored for deliveries: the delivery PIN is always required there. */
     requireDeliveryCode?: boolean;
+
+    /**
+     * The two hour slot the customer picked, ISO-8601. Required by stores on
+     * concierge pickup and ignored everywhere else, because only those
+     * orders have to wait on us buying them and the store packing them.
+     */
+    deliveryWindowStart?: string;
+    deliveryWindowEnd?: string;
 }
 
 export interface CheckoutResult {
@@ -384,6 +393,50 @@ export class OrderService {
             // the merchant only sees them once the payment is confirmed; cash orders
             // go straight to PENDING.
             const isOnlinePayment = input.paymentMethod !== OrderPaymentMethod.CASH;
+
+            // 8b. Concierge pickup stores.
+            //
+            // We buy these orders from the store with our own card before any
+            // driver is involved, so the customer's money has to be taken up
+            // front: cash on delivery would have us funding the basket. And
+            // the order can only be promised inside the two hour window the
+            // customer picked, not the usual ETA.
+            const storeProfile = await conciergeService.getStoreProfile(cart.merchantId);
+            const isConcierge = storeProfile?.fulfillmentType === FulfillmentType.CONCIERGE_PICKUP;
+
+            let deliveryWindowStart: Date | null = null;
+            let deliveryWindowEnd: Date | null = null;
+
+            if (isConcierge) {
+                if (!isOnlinePayment) {
+                    throw new Error(
+                        "This store needs card or mobile money. Cash on delivery is not available here.",
+                    );
+                }
+                if (!input.deliveryWindowStart || !input.deliveryWindowEnd) {
+                    throw new Error("Choose a delivery window for this store");
+                }
+
+                deliveryWindowStart = new Date(input.deliveryWindowStart);
+                deliveryWindowEnd = new Date(input.deliveryWindowEnd);
+
+                // Re-checked here rather than trusted from the browser: the
+                // list of slots the customer was shown may be minutes old,
+                // and a slot that has since passed must not be bookable.
+                const ok = isWindowAcceptable(
+                    deliveryWindowStart,
+                    deliveryWindowEnd,
+                    new Date(),
+                    storeProfile?.conciergePrepMinutes ?? DEFAULT_PREP_MINUTES,
+                );
+                if (!ok) {
+                    throw new Error("That delivery window is no longer available. Please pick another.");
+                }
+            }
+
+            // A concierge order never goes to PENDING: that is the merchant's
+            // queue, and there is no merchant here. It waits for our own desk
+            // to buy it instead. See applyOrderPaidSideEffects.
             const initialStatus = isOnlinePayment ? OrderStatus.AWAITING_PAYMENT : OrderStatus.PENDING;
             // The processing fee is only charged on gateway payments; folding it into
             // totalAmount keeps the receipt equal to the amount charged.
@@ -440,6 +493,15 @@ export class OrderService {
                 promoCodeId: quote.promoCodeId,
                 customerNote: input.customerNote || null,
                 merchantNote: null,
+                // Copied onto the order rather than read back off the store,
+                // because a store can be re-tagged and an order's pickup
+                // facts must not change under it.
+                deliveryWindowStart,
+                deliveryWindowEnd,
+                storeZipCode: isConcierge ? (storeProfile?.storeZipCode ?? null) : null,
+                storeAddress: isConcierge
+                    ? (storeProfile?.storePickupAddress ?? storeProfile?.address ?? null)
+                    : null,
             });
 
             const savedOrder = await this.orderRepo.save(order);
@@ -1010,17 +1072,28 @@ export class OrderService {
         const order = await this.orderRepo.findOne({ where: { id: orderId } });
         if (!order || order.status !== OrderStatus.AWAITING_PAYMENT) return;
 
-        order.status = OrderStatus.PENDING;
+        // A concierge order has no merchant watching a tablet: it lands on
+        // our own desk, where someone buys it from the store. Sending it to
+        // PENDING would put it in a merchant queue nobody reads, and would
+        // broadcast it to drivers hours before anything is packed.
+        const isConcierge = !!order.storeZipCode || !!order.deliveryWindowStart;
+        const nextStatus = isConcierge ? OrderStatus.PENDING_CONCIERGE : OrderStatus.PENDING;
+
+        order.status = nextStatus;
         await this.orderRepo.save(order);
 
-        await this.recordStatusChange(order.id, OrderStatus.AWAITING_PAYMENT, OrderStatus.PENDING, order.customerId, "system", "Payment confirmed");
+        await this.recordStatusChange(order.id, OrderStatus.AWAITING_PAYMENT, nextStatus, order.customerId, "system", "Payment confirmed");
         emitOrderEvent(order.id, "order:status", {
             orderId: order.id,
-            status: OrderStatus.PENDING,
+            status: nextStatus,
             updatedAt: new Date().toISOString(),
         });
 
-        await this.notifyOrderPlaced(order, order.merchantId, order.orderNumber, Number(order.totalAmount), order.currency, order.items?.length || 1, order.deliveryType);
+        // The merchant notification is skipped for concierge, because there
+        // is no merchant to tell. The customer still gets their codes.
+        if (!isConcierge) {
+            await this.notifyOrderPlaced(order, order.merchantId, order.orderNumber, Number(order.totalAmount), order.currency, order.items?.length || 1, order.deliveryType);
+        }
         await this.sendOrderCodesNotification(order);
     }
 

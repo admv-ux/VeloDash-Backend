@@ -2,6 +2,7 @@ import { Router } from "express";
 import { AdminController } from "../controllers/AdminController";
 import { AdminShopController } from "../controllers/AdminShopController";
 import { AppearanceController } from "../controllers/AppearanceController";
+import { ConciergeController } from "../controllers/ConciergeController";
 import { apiKeyMiddleware } from "../middleware/api-key-middleware";
 import { requireRole } from "../middleware/role-middleware";
 import { validate, body } from "../middleware/validate";
@@ -11,6 +12,7 @@ const router = Router();
 const adminController = new AdminController();
 const adminShopController = new AdminShopController();
 const appearanceController = new AppearanceController();
+const conciergeController = new ConciergeController();
 
 // All admin routes require API Key and Admin Role
 router.use(apiKeyMiddleware);
@@ -1736,5 +1738,16 @@ router.post("/appearance/seasons", adminRole, appearanceController.createSeason)
 router.put("/appearance/seasons/:id", adminRole, appearanceController.updateSeason);
 router.delete("/appearance/seasons/:id", adminRole, appearanceController.deleteSeason);
 router.post("/appearance/seed", adminRole, appearanceController.seedDefaults);
+
+// ────────────────────────────────────────────────────────────────
+//  Concierge pickup queue
+// ────────────────────────────────────────────────────────────────
+
+// Orders from stores we buy from rather than stores that sell through us.
+// The desk sees what is waiting, records what the store gave us when we
+// bought the order, then releases the job to drivers once it is packed.
+router.get("/concierge/queue", adminRole, conciergeController.getQueue);
+router.post("/concierge/orders/:id/ordered", adminRole, conciergeController.markOrdered);
+router.post("/concierge/orders/:id/ready", adminRole, conciergeController.markReady);
 
 export default router;

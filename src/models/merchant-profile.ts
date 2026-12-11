@@ -2,6 +2,19 @@ import { Entity, PrimaryGeneratedColumn, Column, OneToOne, JoinColumn, CreateDat
 import { User } from "./user";
 import { Identification } from "./identification";
 
+/**
+ * How an order placed with this store actually gets bought.
+ *
+ * MERCHANT_DIRECT is the normal case: the merchant is on the platform, sees
+ * the order and prepares it. CONCIERGE_PICKUP is for stores we have no
+ * relationship with: we buy the order on their own site with our card and a
+ * driver collects it from their curbside counter.
+ */
+export enum FulfillmentType {
+    MERCHANT_DIRECT = "merchant_direct",
+    CONCIERGE_PICKUP = "concierge_pickup",
+}
+
 export enum MerchantVerificationStatus {
     PENDING = "pending",
     APPROVED = "approved",
@@ -127,6 +140,36 @@ export class MerchantProfile {
     // Provider's IANA timezone; booking times are shown in this timezone.
     @Column({ type: "varchar", length: 60, default: "Africa/Accra" })
     timezone: string;
+
+    // ── Fulfilment ──
+
+    @Column({
+        type: "enum",
+        enum: FulfillmentType,
+        default: FulfillmentType.MERCHANT_DIRECT,
+    })
+    @Index()
+    fulfillmentType: FulfillmentType;
+
+    /**
+     * Zip of the physical store, used to match drivers to the pickup. Held
+     * separately from `address` because dispatch needs to compare it exactly
+     * and parsing it out of a free-text address is not reliable.
+     */
+    @Column({ type: "varchar", length: 12, nullable: true })
+    @Index()
+    storeZipCode: string | null;
+
+    /** Where the driver actually goes. Often a different door to `address`. */
+    @Column({ type: "text", nullable: true })
+    storePickupAddress: string | null;
+
+    /**
+     * How long after the order is placed the store usually has it packed.
+     * Feeds the earliest delivery window we are willing to offer.
+     */
+    @Column({ type: "int", default: 90 })
+    conciergePrepMinutes: number;
 
     @CreateDateColumn()
     createdAt: Date;

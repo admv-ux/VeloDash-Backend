@@ -3,6 +3,8 @@ import { AuthRequest } from "../middleware/role-middleware";
 import { OrderService, OrderQuoteInput, CheckoutInput } from "../services/order-service";
 import { DeliveryType, OrderPaymentMethod, OrderStatus } from "../models/order";
 import { createServiceLogger } from "../utils/logger";
+import { conciergeService } from "../services/concierge-service";
+import { FulfillmentType } from "../models/merchant-profile";
 
 const log = createServiceLogger("MarketplaceOrderController");
 
@@ -140,6 +142,10 @@ export class MarketplaceOrderController {
                 customerNote,
                 phoneNumber: phoneNumber || req.user?.phoneNumber,
                 requireDeliveryCode: !!requireDeliveryCode,
+                // Only meaningful for concierge pickup stores; the service
+                // decides whether it needs them and validates the slot.
+                deliveryWindowStart: req.body.deliveryWindowStart,
+                deliveryWindowEnd: req.body.deliveryWindowEnd,
             };
 
             const result = await this.orderService.checkout(userId, input);
@@ -304,4 +310,41 @@ export class MarketplaceOrderController {
             return res.status(500).json({ message: "Internal server error" });
         }
     };
+    /**
+     * GET /marketplace/orders/stores/:merchantId/delivery-windows
+     *
+     * The two hour slots a customer may pick for a concierge pickup store.
+     * Returns an empty list for a normal merchant, so the checkout screen can
+     * ask unconditionally and show the window picker only when there is one.
+     */
+    getDeliveryWindows = async (req: AuthRequest, res: Response) => {
+        try {
+            const { merchantId } = req.params;
+            if (!merchantId) return res.status(400).json({ message: "merchantId is required" });
+
+            const profile = await conciergeService.getStoreProfile(merchantId);
+            if (profile?.fulfillmentType !== FulfillmentType.CONCIERGE_PICKUP) {
+                return res.json({ required: false, windows: [] });
+            }
+
+            const windows = await conciergeService.windowsForStore(merchantId);
+            return res.json({
+                required: true,
+                // Said plainly at checkout, per the brief: the shopper is
+                // buying from us, not from the store.
+                notice:
+                    "VeloDash is an independent concierge delivery service. " +
+                    "Orders are fulfilled within your selected 2-hour window.",
+                windows: windows.map((w) => ({
+                    start: w.start.toISOString(),
+                    end: w.end.toISOString(),
+                    label: w.label,
+                })),
+            });
+        } catch (error) {
+            log.error("Error building delivery windows", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
 }

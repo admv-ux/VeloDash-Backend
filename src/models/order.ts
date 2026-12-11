@@ -18,6 +18,19 @@ export enum OrderStatus {
     // payment is confirmed, so merchants never see unpaid orders.
     AWAITING_PAYMENT = "awaiting_payment",
     PENDING = "pending",
+
+    // ── Concierge pickup ────────────────────────────────────────
+    // For stores we are not partnered with. We buy the order on the store's
+    // own site with our card, then a driver collects it from their curbside
+    // counter. The customer's money is taken up front, like any other order;
+    // what is different is that no driver is told about the job until the
+    // store says it is packed, so nobody sits in a car park waiting.
+    //
+    // Paid, waiting for our team to place the order with the store.
+    PENDING_CONCIERGE = "pending_concierge",
+    // Placed with the store, waiting for them to pack it.
+    ORDERED_AWAITING_PREP = "ordered_awaiting_prep",
+
     ACCEPTED = "accepted",
     PREPARING = "preparing",
     READY_FOR_PICKUP = "ready_for_pickup",
@@ -189,6 +202,49 @@ export class Order {
     // Proof-of-delivery photo captured by the driver at drop-off.
     @Column({ type: "varchar", nullable: true })
     podPhotoUrl: string | null;
+
+    // ── Concierge pickup ──
+    // Only set on orders from a concierge_pickup store. Kept on the order
+    // rather than read back off the merchant, because a store can be
+    // re-tagged and an order's pickup facts must not change under it.
+
+    /**
+     * Agreed delivery window. A concierge order cannot promise a 30 minute
+     * ETA: we have to buy it, the store has to pack it, and only then does a
+     * driver set off. The customer picks a two hour slot instead.
+     */
+    @Column({ type: "timestamptz", nullable: true })
+    deliveryWindowStart: Date | null;
+
+    @Column({ type: "timestamptz", nullable: true })
+    deliveryWindowEnd: Date | null;
+
+    /** The store's own order number. What the driver quotes at the counter. */
+    @Column({ type: "varchar", length: 60, nullable: true })
+    conciergeConfirmationCode: string | null;
+
+    /** The name the store has the order under, e.g. "VeloDash - Solomon". */
+    @Column({ type: "varchar", length: 120, nullable: true })
+    conciergePickupName: string | null;
+
+    /** "Curbside bay 4", "inside pickup shelf", and so on. */
+    @Column({ type: "text", nullable: true })
+    conciergePickupInstructions: string | null;
+
+    /**
+     * Zip of the store, not the customer. Dispatch matches drivers against
+     * this so nobody drives across a city to reach the pickup.
+     */
+    @Column({ type: "varchar", length: 12, nullable: true })
+    @Index()
+    storeZipCode: string | null;
+
+    @Column({ type: "text", nullable: true })
+    storeAddress: string | null;
+
+    /** When our team placed the order with the store. */
+    @Column({ type: "timestamp", nullable: true })
+    conciergeOrderedAt: Date | null;
 
     // ── Status ──
     @Column({ type: "enum", enum: OrderStatus, default: OrderStatus.PENDING })

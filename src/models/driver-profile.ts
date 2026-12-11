@@ -1,4 +1,4 @@
-import { Entity, PrimaryGeneratedColumn, Column, OneToOne, JoinColumn, CreateDateColumn, UpdateDateColumn, ManyToOne } from "typeorm";
+import { Entity, PrimaryGeneratedColumn, Column, OneToOne, JoinColumn, CreateDateColumn, UpdateDateColumn, ManyToOne , Index } from "typeorm";
 import { User } from "./user";
 import { Identification } from "./identification";
 
@@ -37,6 +37,18 @@ export class DriverProfile {
 
     @Column({ type: "varchar", length: 100, nullable: true })
     region: string | null;
+
+    /**
+     * Home zip of the driver's usual patch.
+     *
+     * Only used to give local drivers first refusal on a concierge pickup:
+     * a job at a store in their zip is offered to them before it opens to
+     * everyone in radius. Never used on its own to decide who can see a job,
+     * because it goes stale and live GPS does not.
+     */
+    @Column({ type: "varchar", length: 12, nullable: true })
+    @Index()
+    zipCode: string | null;
 
     // Operating base location, auto-detected at signup (no manual region needed).
     @Column({ type: "double precision", nullable: true })

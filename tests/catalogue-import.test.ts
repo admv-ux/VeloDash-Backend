@@ -15,13 +15,25 @@ import { FulfillmentType, MerchantVerificationStatus } from "../src/models/merch
  */
 
 describe("bufferedPrice", () => {
-    it("adds the buffer", () => {
-        expect(bufferedPrice(100, 7)).toBe(107);
+    it("rounds up to the next .99", () => {
+        // The brief's formula: ceil(price * (1 + buffer)) - 0.01.
+        expect(bufferedPrice(4.99, 7)).toBe(5.99);
+        expect(bufferedPrice(12.49, 7)).toBe(13.99);
+        expect(bufferedPrice(3.49, 7)).toBe(3.99);
+    });
+
+    it("always ends in .99 once a buffer is applied", () => {
+        for (const shelf of [0.69, 1.25, 4.99, 12.34, 29.99, 149.5, 999.01]) {
+            expect(bufferedPrice(shelf, 7) % 1).toBeCloseTo(0.99, 10);
+        }
     });
 
     it("covers the brief's 6 to 8 percent range", () => {
-        expect(bufferedPrice(10, 6)).toBe(10.6);
-        expect(bufferedPrice(10, 8)).toBe(10.8);
+        for (const buffer of [6, 7, 8]) {
+            const price = bufferedPrice(10, buffer);
+            expect(price).toBe(10.99);
+            expect(price).toBeGreaterThan(10);
+        }
     });
 
     it("defaults to the midpoint of that range", () => {
@@ -29,16 +41,31 @@ describe("bufferedPrice", () => {
         expect(DEFAULT_PRICE_BUFFER_PERCENT).toBeLessThanOrEqual(8);
     });
 
-    it("rounds UP, never down", () => {
-        // 4.99 * 1.07 = 5.3393, which must not become 5.33: rounding down
-        // means the buffer sometimes fails to cover what it exists for.
-        expect(bufferedPrice(4.99, 7)).toBe(5.34);
+    it("clears a whole dollar when the buffer crosses one", () => {
+        // 12.99 * 1.07 = 13.8993, so the next .99 is 13.99, not 14.99: the
+        // rounding goes to the NEXT dollar boundary, never past it.
+        expect(bufferedPrice(12.99, 7)).toBe(13.99);
+        expect(bufferedPrice(13.99, 7)).toBe(14.99);
     });
 
-    it("always returns at least the shelf price", () => {
-        for (const shelf of [0.01, 0.99, 1, 3.33, 12.5, 199.99, 1000]) {
-            expect(bufferedPrice(shelf, DEFAULT_PRICE_BUFFER_PERCENT))
-                .toBeGreaterThanOrEqual(shelf);
+    it("does not pay a whole dollar for floating point noise", () => {
+        // 50 * 1.10 is 55.00000000000001 in binary. Ceiling that unsettled
+        // lands on 56 and lists the item at 55.99 instead of 54.99. Rounding
+        // to dollars makes this mistake cost a dollar, not a cent.
+        expect(bufferedPrice(50, 10)).toBe(54.99);
+        expect(bufferedPrice(90, 10)).toBe(98.99);
+        expect(bufferedPrice(100, 10)).toBe(109.99);
+        expect(bufferedPrice(170, 10)).toBe(186.99);
+    });
+
+    it("never lists below the shelf price", () => {
+        // The .99 is a rounding style, not a licence to charge less than we
+        // pay. A buffered price landing exactly on a dollar would otherwise
+        // come back a cent under it.
+        for (const shelf of [0.01, 0.99, 1, 3.33, 10, 12.5, 50, 199.99, 1000]) {
+            for (const buffer of [0, 0.1, 1, 6, 7, 8, 20]) {
+                expect(bufferedPrice(shelf, buffer)).toBeGreaterThanOrEqual(shelf);
+            }
         }
     });
 
@@ -50,11 +77,26 @@ describe("bufferedPrice", () => {
     });
 
     it("is a no-op at zero percent", () => {
+        // Switching the buffer off has to mean the shelf price, not a
+        // rounding style. Otherwise turning it off still moves 12.34 to
+        // 12.99, which is the opposite of what switching it off reads as.
         expect(bufferedPrice(12.34, 0)).toBe(12.34);
+        expect(bufferedPrice(10, 0)).toBe(10);
+        expect(bufferedPrice(0.69, 0)).toBe(0.69);
     });
 
     it("handles a cheap item without collapsing to zero", () => {
-        expect(bufferedPrice(0.01, 7)).toBeGreaterThan(0);
+        expect(bufferedPrice(0.01, 7)).toBe(0.99);
+        expect(bufferedPrice(0.69, 7)).toBe(0.99);
+    });
+
+    it("is monotonic: a dearer shelf is never a cheaper listing", () => {
+        let previous = 0;
+        for (let cents = 1; cents <= 5000; cents += 1) {
+            const price = bufferedPrice(cents / 100, 7);
+            expect(price).toBeGreaterThanOrEqual(previous);
+            previous = price;
+        }
     });
 });
 
@@ -252,8 +294,8 @@ describe("importStore", () => {
         expect(result.created).toBe(2);
         expect(result.updated).toBe(0);
         expect(result.sample).toEqual([
-            { name: "Bananas", shelfPrice: 0.69, listedPrice: 0.74 },
-            { name: "Milk", shelfPrice: 3.49, listedPrice: 3.74 },
+            { name: "Bananas", shelfPrice: 0.69, listedPrice: 0.99 },
+            { name: "Milk", shelfPrice: 3.49, listedPrice: 3.99 },
         ]);
     });
 
@@ -312,7 +354,7 @@ describe("importStore", () => {
         await svc.importStore({ ...base, rows: [rows[0]] });
 
         expect(productRepo.save).toHaveBeenCalledWith(
-            expect.objectContaining({ name: "Bananas", price: 0.74 }),
+            expect.objectContaining({ name: "Bananas", price: 0.99 }),
         );
     });
 
@@ -360,7 +402,7 @@ describe("importStore", () => {
         });
         expect(result.created).toBe(1);
         expect(productRepo.save).toHaveBeenCalledWith(
-            expect.objectContaining({ name: "Direct", price: 10.7 }),
+            expect.objectContaining({ name: "Direct", price: 10.99 }),
         );
     });
 });

@@ -84,20 +84,36 @@ export const DEFAULT_PRICE_BUFFER_PERCENT = 7;
 export const MAX_PRODUCTS_PER_IMPORT = 500;
 
 /**
- * Shelf price plus the buffer, rounded to a sane retail figure.
+ * Shelf price plus the buffer, rounded up to the next .99.
  *
- * Rounded UP to the cent: rounding down means the buffer sometimes fails to
- * cover the drift it exists for, and a half cent is not worth the risk.
+ * Two jobs in one figure. The buffer covers the drift between the shelf a
+ * scrape saw and the till we actually pay at. The .99 is what protects the
+ * virtual card limit: the brief asks for a price that is always comfortably
+ * above what the store will charge, and a round-to-the-cent figure can sit a
+ * few cents under it after a midweek price change.
+ *
+ * It is a markup as well as a buffer, and on cheap goods a large one: a 69c
+ * item lists at 99c. That is the chosen pricing, not an accident.
  */
 export function bufferedPrice(shelfPrice: number, bufferPercent: number): number {
+    // A zero buffer means the operator wants the shelf price, not a rounding
+    // style. Without this, turning the buffer off would still move a $12.34
+    // item to $12.99, which is the opposite of what switching it off reads as.
+    if (!(bufferPercent > 0)) return Number(shelfPrice.toFixed(2));
+
     const withBuffer = shelfPrice * (1 + bufferPercent / 100);
 
-    // Settle the floating-point noise BEFORE rounding up. 10 * 1.06 is
-    // 10.600000000000001 in binary, and ceiling that straight to cents
-    // produces 10.61: a spurious cent on every price that should have landed
-    // exactly on one.
-    const cents = Number((withBuffer * 100).toFixed(6));
-    return Math.ceil(cents) / 100;
+    // Settle the floating-point noise BEFORE rounding up. 50 * 1.10 is
+    // 55.00000000000001 in binary, and ceiling THAT lands on 56, so the item
+    // lists at 55.99 instead of 54.99. Rounding to whole dollars makes this
+    // mistake cost a dollar rather than a cent.
+    const settled = Number(withBuffer.toFixed(6));
+    const price = Math.ceil(settled) - 0.01;
+
+    // The .99 is a rounding style, not a licence to charge less than we pay.
+    // A buffered price landing exactly on a whole dollar would otherwise come
+    // back a cent BELOW the shelf.
+    return Number(Math.max(price, shelfPrice).toFixed(2));
 }
 
 /**

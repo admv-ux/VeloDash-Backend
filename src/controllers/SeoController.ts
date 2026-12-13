@@ -1,0 +1,61 @@
+import { Request, Response } from "express";
+import { sitemapService } from "../services/shop/sitemap-service";
+import { createServiceLogger } from "../utils/logger";
+
+const log = createServiceLogger("SeoController");
+
+/** Where the storefront lives. Every sitemap URL is absolute and must match it. */
+export function shopBaseUrl(): string {
+    return (process.env.SHOP_BASE_URL || "https://shopvelodash.com").replace(/\/+$/, "");
+}
+
+export class SeoController {
+    /**
+     * GET /sitemap.xml
+     *
+     * Served from the API but reached at https://shopvelodash.com/sitemap.xml,
+     * which nginx proxies here. That matters: a Sitemap: line in robots.txt is
+     * only honoured when the file sits on the same host as the robots.txt
+     * naming it, so serving this at the API hostname would be ignored.
+     */
+    sitemap = async (_req: Request, res: Response) => {
+        try {
+            const { xml, urls, cached } = await sitemapService.xml(shopBaseUrl());
+            res.setHeader("Content-Type", "application/xml; charset=utf-8");
+            // Crawlers re-fetch this often and it changes at the pace of the
+            // catalogue, not the request.
+            res.setHeader("Cache-Control", "public, max-age=3600");
+            res.setHeader("X-Sitemap-Urls", String(urls));
+            res.setHeader("X-Sitemap-Cached", cached ? "1" : "0");
+            res.send(xml);
+        } catch (e) {
+            log.error("sitemap failed", { error: (e as Error).message });
+            // A 500 here is better than an empty urlset: an empty sitemap
+            // tells a crawler the shop has no pages, and it believes it.
+            res.status(500).send("Could not build the sitemap");
+        }
+    };
+
+    /** GET /admin/shop/sitemap - what the dashboard shows. */
+    stats = async (_req: Request, res: Response) => {
+        try {
+            const stats = await sitemapService.stats();
+            res.json({ ...stats, sitemapUrl: `${shopBaseUrl()}/sitemap.xml`, robotsUrl: `${shopBaseUrl()}/robots.txt` });
+        } catch (e) {
+            log.error("sitemap stats failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not read the sitemap" });
+        }
+    };
+
+    /** POST /admin/shop/sitemap/rebuild - drop the cache after a catalogue change. */
+    rebuild = async (_req: Request, res: Response) => {
+        try {
+            sitemapService.clearCache();
+            const { urls, builtAt } = await sitemapService.xml(shopBaseUrl());
+            res.json({ message: "Sitemap rebuilt", urls, builtAt });
+        } catch (e) {
+            log.error("sitemap rebuild failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not rebuild the sitemap" });
+        }
+    };
+}

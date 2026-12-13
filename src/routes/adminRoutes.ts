@@ -3,6 +3,7 @@ import { AdminController } from "../controllers/AdminController";
 import { AdminShopController } from "../controllers/AdminShopController";
 import { AppearanceController } from "../controllers/AppearanceController";
 import { ConciergeController } from "../controllers/ConciergeController";
+import { SeoController } from "../controllers/SeoController";
 import { apiKeyMiddleware } from "../middleware/api-key-middleware";
 import { requireRole } from "../middleware/role-middleware";
 import { validate, body } from "../middleware/validate";
@@ -13,6 +14,7 @@ const adminController = new AdminController();
 const adminShopController = new AdminShopController();
 const appearanceController = new AppearanceController();
 const conciergeController = new ConciergeController();
+const seoController = new SeoController();
 
 // All admin routes require API Key and Admin Role
 router.use(apiKeyMiddleware);
@@ -1753,5 +1755,15 @@ router.post("/concierge/orders/:id/ready", adminRole, conciergeController.markRe
 // Scraped store catalogues, already normalised. Idempotent per item: a
 // re-import refreshes prices rather than duplicating the shelf.
 router.post("/concierge/import", adminRole, conciergeController.importCatalogue);
+
+// ────────────────────────────────────────────────────────────────
+//  Storefront SEO
+// ────────────────────────────────────────────────────────────────
+
+// The sitemap is built from the live catalogue and cached, so after an import
+// or a reprice the desk can push the new products at crawlers immediately
+// rather than waiting out the cache.
+router.get("/shop/sitemap", adminRole, seoController.stats);
+router.post("/shop/sitemap/rebuild", adminRole, seoController.rebuild);
 
 export default router;

@@ -55,6 +55,7 @@ import checkoutRoutes from "./routes/checkoutRoutes";
 import supabaseRoutes from "./routes/supabaseRoutes";
 import shopRoutes from "./routes/shopRoutes";
 import appearanceRoutes from "./routes/appearanceRoutes";
+import seoRoutes from "./routes/seoRoutes";
 
 
 const app = express();
@@ -128,6 +129,10 @@ app.use("/api/v1/shop", shopRoutes);
 // Public: the storefront and the app read their palette here before they
 // know who is looking, so it sits alongside the open catalogue.
 app.use("/api/v1/appearance", appearanceRoutes);
+// Crawler-facing and mounted at the root: nginx proxies
+// shopvelodash.com/sitemap.xml to this exact path, and a Sitemap: line in
+// robots.txt is only honoured for a file on the same host as that robots.txt.
+app.use(seoRoutes);
 
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/profile", profileRoutes);

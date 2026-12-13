@@ -1943,6 +1943,8 @@ export class AdminService {
             globalSurgeMultiplier: number;
             ridesEnabled: boolean;
             deliveryEnabled: boolean;
+            conciergeContactEmail: string;
+            conciergeContactPhone: string | null;
             isActive: boolean;
         }>,
         adminId: string

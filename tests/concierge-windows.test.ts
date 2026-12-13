@@ -125,3 +125,77 @@ describe("isWindowAcceptable", () => {
         expect(isWindowAcceptable(new Date("nonsense"), new Date(), now)).toBe(false);
     });
 });
+
+/**
+ * The contact a concierge order is placed under at the store.
+ *
+ * Getting this wrong does not fail loudly: the store's "your order is ready"
+ * message goes to the customer, nobody here hears it, and the order simply
+ * never reaches a driver.
+ */
+describe("concierge contact", () => {
+    const makeService = (row: any = null) => {
+        const { ConciergeService } = require("../src/services/concierge-service");
+        const svc = new ConciergeService();
+        const saved: any[] = [];
+        (svc as any).settingsRepo = {
+            findOne: jest.fn().mockResolvedValue(row),
+            create: jest.fn((d: any) => ({ ...d })),
+            save: jest.fn(async (r: any) => { saved.push({ ...r }); return r; }),
+        };
+        return { svc, saved };
+    };
+
+    it("falls back to the shop address when nothing is configured", async () => {
+        const { DEFAULT_CONCIERGE_EMAIL } = require("../src/services/concierge-service");
+        expect(DEFAULT_CONCIERGE_EMAIL).toBe("orders@shopvelodash.com");
+        const { svc } = makeService(null);
+        expect(await svc.contact()).toEqual({ email: DEFAULT_CONCIERGE_EMAIL, phone: null });
+    });
+
+    it("reads the one global row, not whichever country was touched last", async () => {
+        const { CONTACT_SETTINGS_COUNTRY } = require("../src/services/concierge-service");
+        const { svc } = makeService({ conciergeContactEmail: "desk@velo", conciergeContactPhone: "+1555" });
+        await svc.contact();
+        expect((svc as any).settingsRepo.findOne).toHaveBeenCalledWith({
+            where: { country: CONTACT_SETTINGS_COUNTRY },
+        });
+    });
+
+    it("returns what is configured", async () => {
+        const { svc } = makeService({ conciergeContactEmail: "desk@velo.com", conciergeContactPhone: "+15550001111" });
+        expect(await svc.contact()).toEqual({ email: "desk@velo.com", phone: "+15550001111" });
+    });
+
+    it("saves a new address", async () => {
+        const { svc, saved } = makeService({ conciergeContactEmail: "old@velo.com", conciergeContactPhone: null });
+        const out = await svc.setContact({ email: "  orders@shopvelodash.com  " });
+        expect(out.email).toBe("orders@shopvelodash.com");
+        expect(saved[0].conciergeContactEmail).toBe("orders@shopvelodash.com");
+    });
+
+    it("creates the row when there is none yet", async () => {
+        const { svc, saved } = makeService(null);
+        await svc.setContact({ email: "orders@shopvelodash.com" });
+        expect((svc as any).settingsRepo.create).toHaveBeenCalled();
+        expect(saved[0].conciergeContactEmail).toBe("orders@shopvelodash.com");
+    });
+
+    it("refuses an address that is not one", async () => {
+        const { svc } = makeService(null);
+        for (const bad of ["", "orders", "orders@", "@velo.com", "orders velo.com", "a@b.c"]) {
+            await expect(svc.setContact({ email: bad })).rejects.toThrow(/valid contact email/);
+        }
+    });
+
+    it("clears the phone when it is sent empty, and leaves it alone when absent", async () => {
+        const row = { conciergeContactEmail: "a@b.com", conciergeContactPhone: "+1555" };
+        const { svc, saved } = makeService(row);
+        await svc.setContact({ phone: "  " });
+        expect(saved[0].conciergeContactPhone).toBeNull();
+
+        const second = makeService({ conciergeContactEmail: "a@b.com", conciergeContactPhone: "+1555" });
+        await second.svc.setContact({ email: "c@d.com" });
+        expect(second.saved[0].conciergeContactPhone).toBe("+1555");
+    });
+});

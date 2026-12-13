@@ -2,6 +2,7 @@ import { AppDataSource } from "../db/data-source";
 import { Order, OrderStatus } from "../models/order";
 import { MerchantProfile, FulfillmentType } from "../models/merchant-profile";
 import { OrderStatusHistory } from "../models/order-status-history";
+import { PlatformSettings } from "../models/platform-settings";
 import { createServiceLogger } from "../utils/logger";
 
 const log = createServiceLogger("ConciergeService");
@@ -32,6 +33,21 @@ const log = createServiceLogger("ConciergeService");
 
 /** Two hours, per the brief. A window a customer can plan an afternoon around. */
 export const WINDOW_LENGTH_MINUTES = 120;
+
+/**
+ * Where the store should send its updates when nothing is configured.
+ *
+ * It must be an address we watch: this is what the store texts or emails to
+ * say the order is packed, and that message is the trigger for releasing the
+ * job to drivers.
+ */
+export const DEFAULT_CONCIERGE_EMAIL = "orders@shopvelodash.com";
+
+/**
+ * The contact is one setting for the whole desk, not one per country, so it
+ * lives on the same global row the shop's pricing policy uses.
+ */
+export const CONTACT_SETTINGS_COUNTRY = "DEFAULT";
 
 /**
  * How far ahead the first window may start, when the store has no figure of
@@ -130,6 +146,7 @@ export class ConciergeService {
     private orderRepo = AppDataSource.getRepository(Order);
     private merchantProfileRepo = AppDataSource.getRepository(MerchantProfile);
     private historyRepo = AppDataSource.getRepository(OrderStatusHistory);
+    private settingsRepo = AppDataSource.getRepository(PlatformSettings);
 
     /** Is this store one we buy from rather than one that sells through us? */
     async isConciergeStore(merchantUserId: string): Promise<boolean> {
@@ -163,6 +180,58 @@ export class ConciergeService {
             relations: ["customer", "merchant"],
             order: { createdAt: "ASC" },
         });
+    }
+
+    /**
+     * The contact a concierge order is placed under at the store.
+     *
+     * Read rather than written on the screen because it decides where the
+     * store's "your order is ready" message lands. Put the customer's details
+     * in and we never hear it, so the job is never released to a driver and
+     * the order simply sits there.
+     */
+    async contact(): Promise<{ email: string; phone: string | null }> {
+        const settings = await this.settingsRepo.findOne({
+            where: { country: CONTACT_SETTINGS_COUNTRY },
+        });
+        return {
+            email: settings?.conciergeContactEmail || DEFAULT_CONCIERGE_EMAIL,
+            phone: settings?.conciergeContactPhone ?? null,
+        };
+    }
+
+    /**
+     * Change where the store writes to us. Validated here rather than in the
+     * controller because an unreachable address silently strands every order
+     * placed after it is saved.
+     */
+    async setContact(input: {
+        email?: string;
+        phone?: string | null;
+    }): Promise<{ email: string; phone: string | null }> {
+        const email = input.email?.trim();
+        if (email !== undefined && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+            throw new Error("A valid contact email is required");
+        }
+        const phone = input.phone === undefined ? undefined : input.phone?.trim() || null;
+
+        let settings = await this.settingsRepo.findOne({
+            where: { country: CONTACT_SETTINGS_COUNTRY },
+        });
+        if (!settings) {
+            settings = this.settingsRepo.create({
+                country: CONTACT_SETTINGS_COUNTRY,
+            } as Partial<PlatformSettings>) as PlatformSettings;
+        }
+        if (email !== undefined) settings!.conciergeContactEmail = email;
+        if (phone !== undefined) settings!.conciergeContactPhone = phone;
+        await this.settingsRepo.save(settings!);
+
+        log.info("Concierge contact changed", { email: settings!.conciergeContactEmail });
+        return {
+            email: settings!.conciergeContactEmail || DEFAULT_CONCIERGE_EMAIL,
+            phone: settings!.conciergeContactPhone ?? null,
+        };
     }
 
     private async record(

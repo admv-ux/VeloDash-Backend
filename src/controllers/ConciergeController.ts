@@ -18,7 +18,11 @@ export class ConciergeController {
     getQueue = async (_req: AuthRequest, res: Response) => {
         try {
             const orders = await conciergeService.queue();
+            // Sent with the queue rather than fetched separately: it is read
+            // on every single order the desk places, and never on its own.
+            const contact = await conciergeService.contact();
             return res.json({
+                contact,
                 orders: orders.map((o) => ({
                     id: o.id,
                     orderNumber: o.orderNumber,
@@ -47,6 +51,29 @@ export class ConciergeController {
             });
         } catch (error) {
             log.error("Error loading concierge queue", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /**
+     * Change where the store writes to us.
+     *
+     * Worth its own call rather than a corner of the settings screen: it is
+     * read on every order this desk places, and getting it wrong does not
+     * fail loudly. Orders simply stop being released, because the "your order
+     * is ready" message went somewhere nobody is watching.
+     */
+    setContact = async (req: AuthRequest, res: Response) => {
+        try {
+            const contact = await conciergeService.setContact({
+                email: req.body.email,
+                phone: req.body.phone,
+            });
+            return res.json({ message: "Contact saved", contact });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (message.includes("required")) return res.status(400).json({ message });
+            log.error("Error saving concierge contact", { error: message });
             return res.status(500).json({ message: "Internal server error" });
         }
     };

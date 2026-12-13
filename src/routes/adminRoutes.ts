@@ -4,6 +4,7 @@ import { AdminShopController } from "../controllers/AdminShopController";
 import { AppearanceController } from "../controllers/AppearanceController";
 import { ConciergeController } from "../controllers/ConciergeController";
 import { SeoController } from "../controllers/SeoController";
+import { CatalogueFeedController } from "../controllers/CatalogueFeedController";
 import { apiKeyMiddleware } from "../middleware/api-key-middleware";
 import { requireRole } from "../middleware/role-middleware";
 import { validate, body } from "../middleware/validate";
@@ -15,6 +16,7 @@ const adminShopController = new AdminShopController();
 const appearanceController = new AppearanceController();
 const conciergeController = new ConciergeController();
 const seoController = new SeoController();
+const catalogueFeedController = new CatalogueFeedController();
 
 // All admin routes require API Key and Admin Role
 router.use(apiKeyMiddleware);
@@ -1752,9 +1754,23 @@ router.get("/concierge/queue", adminRole, conciergeController.getQueue);
 router.post("/concierge/orders/:id/ordered", adminRole, conciergeController.markOrdered);
 router.post("/concierge/orders/:id/ready", adminRole, conciergeController.markReady);
 
+// The contact the order is placed under at the store. Ours, never the
+// customer's: it is the address the store's "ready for pickup" message goes
+// to, and that message is what releases the job to drivers.
+router.put("/concierge/contact", adminRole, conciergeController.setContact);
+
 // Scraped store catalogues, already normalised. Idempotent per item: a
 // re-import refreshes prices rather than duplicating the shelf.
 router.post("/concierge/import", adminRole, conciergeController.importCatalogue);
+
+// Standing Apify feeds, so a shelf does not go stale between hand imports.
+// Each one hands back a webhook URL to paste into the actor's integrations
+// tab; rotating it invalidates the old one.
+router.get("/concierge/feeds", adminRole, catalogueFeedController.list);
+router.post("/concierge/feeds", adminRole, catalogueFeedController.create);
+router.patch("/concierge/feeds/:id", adminRole, catalogueFeedController.update);
+router.delete("/concierge/feeds/:id", adminRole, catalogueFeedController.remove);
+router.post("/concierge/feeds/:id/rotate", adminRole, catalogueFeedController.rotate);
 
 // ────────────────────────────────────────────────────────────────
 //  Storefront SEO

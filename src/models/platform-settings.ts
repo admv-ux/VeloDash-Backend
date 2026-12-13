@@ -249,6 +249,20 @@ export class PlatformSettings {
     @Column({ type: "boolean", default: true })
     deliveryEnabled: boolean;
 
+    /**
+     * The contact a concierge order is placed under at the store.
+     *
+     * It has to be ours, not the customer's: the store's "your order is
+     * ready" text is what tells the desk to release the job to drivers, and
+     * if it goes to the customer we never hear it. It is also what the driver
+     * gives at the counter, so it is read far more often than it is changed.
+     */
+    @Column({ type: "varchar", length: 255, default: "orders@shopvelodash.com" })
+    conciergeContactEmail: string;
+
+    @Column({ type: "varchar", length: 32, nullable: true })
+    conciergeContactPhone: string | null;
+
     @Column({ type: "boolean", default: true })
     isActive: boolean;
 

@@ -56,6 +56,7 @@ import supabaseRoutes from "./routes/supabaseRoutes";
 import shopRoutes from "./routes/shopRoutes";
 import appearanceRoutes from "./routes/appearanceRoutes";
 import seoRoutes from "./routes/seoRoutes";
+import webhookRoutes from "./routes/webhookRoutes";
 
 
 const app = express();
@@ -133,6 +134,11 @@ app.use("/api/v1/appearance", appearanceRoutes);
 // shopvelodash.com/sitemap.xml to this exact path, and a Sitemap: line in
 // robots.txt is only honoured for a file on the same host as that robots.txt.
 app.use(seoRoutes);
+
+// Called by Apify when a scrape finishes. No API key and no session: the
+// caller is a machine on someone else's platform, so a per-feed secret in the
+// URL is the authentication.
+app.use("/api/v1/webhooks", webhookRoutes);
 
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/profile", profileRoutes);

@@ -63,6 +63,7 @@ jobs:
       STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_WEBHOOK_SECRET }}
       STRIPE_IDENTITY_WEBHOOK_SECRET: ${{ secrets.STRIPE_IDENTITY_WEBHOOK_SECRET }}
       ZENDROP_API_ACCESS_TOKEN: ${{ secrets.ZENDROP_API_ACCESS_TOKEN }}
+      APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
       # The path the build actually pushed to. The deployment is pointed at this
       # rather than at whatever the manifest was last committed with, because the
       # two drifted when the repo moved GitHub org and the cluster then kept
@@ -90,7 +91,7 @@ jobs:
           port: ${{ secrets.VPS_PORT }}
           request_pty: true
           command_timeout: 900s
-          envs: STRIPE_SECRET_KEY,STRIPE_WEBHOOK_SECRET,STRIPE_IDENTITY_WEBHOOK_SECRET,GHCR_PULL_TOKEN,GHCR_PULL_USER,SMTP_PASSWORD,FALLBACK_SMTP_PASSWORD,ZENDROP_API_ACCESS_TOKEN,IMAGE_PATH
+          envs: STRIPE_SECRET_KEY,STRIPE_WEBHOOK_SECRET,STRIPE_IDENTITY_WEBHOOK_SECRET,GHCR_PULL_TOKEN,GHCR_PULL_USER,SMTP_PASSWORD,FALLBACK_SMTP_PASSWORD,ZENDROP_API_ACCESS_TOKEN,APIFY_TOKEN,IMAGE_PATH
           script: |
             echo "=========================================="
             echo "🚀 DEPLOYMENT STARTED"
@@ -119,6 +120,9 @@ jobs:
             # payments one. Falls back to STRIPE_WEBHOOK_SECRET when unset.
             set_secret STRIPE_IDENTITY_WEBHOOK_SECRET "$STRIPE_IDENTITY_WEBHOOK_SECRET"
             set_secret ZENDROP_API_ACCESS_TOKEN "$ZENDROP_API_ACCESS_TOKEN"
+            # Reads a finished scrape's dataset. Without it every catalogue feed
+            # records a 401 and the shelf stops refreshing.
+            set_secret APIFY_TOKEN "$APIFY_TOKEN"
             echo ""
 
             # ── Step 0.1: SMTP config (Spacemail) for password-reset emails ──

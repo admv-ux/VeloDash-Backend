@@ -1945,6 +1945,9 @@ export class AdminService {
             deliveryEnabled: boolean;
             conciergeContactEmail: string;
             conciergeContactPhone: string | null;
+            identityVerificationEnabled: boolean;
+            identityVerificationRoles: string;
+            identityVerificationDailyCap: number;
             isActive: boolean;
         }>,
         adminId: string

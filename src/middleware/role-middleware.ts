@@ -5,6 +5,7 @@ import { UserRole, RoleStatus } from "../models/user-role";
 import { Role, RoleType } from "../models/role";
 import { validatePhoneNumber } from "../utils/phone-validator";
 import { createServiceLogger } from "../utils/logger";
+import { bearerFrom, verifySessionToken, adminRequiresToken } from "../utils/session-token";
 
 const log = createServiceLogger("RoleMiddleware");
 
@@ -26,9 +27,34 @@ type UserAuthResult = {
   phoneNumber?: string;
   phoneValidation?: { valid: boolean; formatted?: string; error?: string };
   error?: { status: number; message: string; details?: any };
+  /** True when the caller proved who they are with a signed session token. */
+  viaToken?: boolean;
 };
 
+/** Roles that must never be reachable on an unproven identity. */
+const PRIVILEGED_ROLES = ["admin", "super_admin"];
+
 const getUserFromRequest = async (req: AuthRequest): Promise<UserAuthResult> => {
+  // A signed session is the real credential. It is checked first so that a
+  // caller who has one is never identified by a guessable phone number.
+  const claims = verifySessionToken(bearerFrom(req.headers as unknown as Record<string, unknown>));
+  if (claims) {
+    const tokenUser = await AppDataSource.getRepository(User).findOne({
+      where: { id: claims.uid },
+      relations: ["userRoles", "userRoles.role"],
+    });
+    if (!tokenUser) {
+      return { error: { status: 401, message: "Session is no longer valid" } };
+    }
+    const identifier = tokenUser.phoneNumber || tokenUser.id;
+    return {
+      user: tokenUser,
+      phoneNumber: identifier,
+      phoneValidation: { valid: true, formatted: identifier },
+      viaToken: true,
+    };
+  }
+
   const rawQueryPhone = req.query?.phoneNumber;
   const queryPhone = Array.isArray(rawQueryPhone) ? rawQueryPhone[0] : rawQueryPhone;
   let phoneNumber = (req.body.phoneNumber || req.body.phone || queryPhone || req.headers['x-user-phone']) as string;
@@ -38,88 +64,10 @@ const getUserFromRequest = async (req: AuthRequest): Promise<UserAuthResult> => 
     phoneNumber = '';
   }
 
-  // Guest bypass for test phone numbers
-  const guestNumbers = ["+233000000000", "+233000000001", "+23300000000", "+23300000001"];
-  if (guestNumbers.includes(phoneNumber)) {
-    const guestId = (phoneNumber === "+233000000000" || phoneNumber === "+23300000000") 
-      ? "00000000-0000-0000-0000-000000000000" 
-      : "00000000-0000-0000-0000-000000000001";
-    const guestEmail = (phoneNumber === "+233000000000" || phoneNumber === "+23300000000") ? "guest@velocouriersvc.com" : "danielkojo005@gmail.com";
-    
-    const userRepository = AppDataSource.getRepository(User);
-    
-    // First, try to find by ID
-    let user = await userRepository.findOne({
-      where: { id: guestId },
-      relations: ["userRoles", "userRoles.role"]
-    });
-
-    // If not found by ID, try finding by phone number (in case of ID format transition)
-    if (!user) {
-      const userByPhone = await userRepository.findOne({ where: { phoneNumber } });
-      if (userByPhone) {
-        log.info("Found guest user with old ID format, migrating to UUID", { oldId: userByPhone.id, newId: guestId });
-        // Since we can't easily change a primary key, we'll delete and recreate for these test users
-        await userRepository.delete(userByPhone.id).catch(err => log.error("Failed to delete old guest user", { error: err.message }));
-      }
-    }
-
-    if (!user) {
-      try {
-        log.info("Creating guest user in database", { guestId, phoneNumber });
-        user = userRepository.create({
-          id: guestId,
-          phoneNumber: phoneNumber,
-          email: guestEmail,
-          status: UserStatus.ACTIVE,
-          country: "GH"
-        });
-        await userRepository.save(user);
-
-        // Give guest users some default roles
-        const roleRepo = AppDataSource.getRepository(Role);
-        const userRoleRepo = AppDataSource.getRepository(UserRole);
-        
-        const rolesToAssign = [RoleType.SUPER_ADMIN, RoleType.ADMIN, RoleType.BUYER, RoleType.MERCHANT, RoleType.DRIVER];
-        for (const roleName of rolesToAssign) {
-          const role = await roleRepo.findOne({ where: { name: roleName as any } });
-          if (role) {
-            const existingUR = await userRoleRepo.findOne({ where: { userId: guestId, roleId: role.id } });
-            if (!existingUR) {
-              await userRoleRepo.save(userRoleRepo.create({ 
-                userId: guestId, 
-                roleId: role.id, 
-                status: RoleStatus.APPROVED,
-                allowedCountries: [],
-                allowedCities: []
-              })).catch(err => log.warn("Failed to assign guest role", { roleName, error: err.message }));
-            }
-          }
-        }
-      } catch (err: any) {
-        // If it's a duplicate key error, someone else might have created it
-        log.warn("Guest user creation conflict or error", { guestId, error: err.message });
-      }
-
-      // Final attempt to get the user with all relations
-      user = (await userRepository.findOne({
-        where: { id: guestId },
-        relations: ["userRoles", "userRoles.role"]
-      })) || user;
-
-      // Force update email if it changed (for testing)
-      if (user && user.email !== guestEmail) {
-        user.email = guestEmail;
-        await userRepository.save(user);
-      }
-    }
-
-    return {
-      user,
-      phoneNumber,
-      phoneValidation: { valid: true, formatted: phoneNumber }
-    };
-  }
+  // The hardcoded guest bypass that used to sit here created a user with an
+  // approved admin role from nothing but a known phone string. It is gone.
+  // Demo access is now an ordinary account plus DEMO_PHONE_NUMBERS, and it
+  // gets whatever roles that account actually holds, which is not admin.
 
   if (!phoneNumber) {
     return { error: { status: 400, message: "phoneNumber required in body or x-user-phone header" } };
@@ -235,6 +183,22 @@ export const requireRole = (requiredRoles: string[]) => {
 
       if (!user || !phoneValidation || !phoneValidation.formatted) {
         return res.status(500).json({ message: "Invalid user state" });
+      }
+
+      // Admin on an unproven identity is the whole breach: a known phone
+      // number used to be enough to read every customer record. Once the
+      // dashboard and app ship tokens this is switched on and the legacy
+      // header stops being accepted anywhere privileged.
+      const wantsPrivilege = requiredRoles.some(r => PRIVILEGED_ROLES.includes(r));
+      if (wantsPrivilege && adminRequiresToken() && !result.viaToken) {
+        log.warn("Privileged route refused: no session token", {
+          url: req.originalUrl,
+          required: requiredRoles,
+        });
+        return res.status(401).json({
+          message: "Sign in again to continue",
+          code: "session_token_required",
+        });
       }
 
       // Check if user has any of the required roles and is APPROVED

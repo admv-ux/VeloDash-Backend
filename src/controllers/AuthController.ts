@@ -246,23 +246,10 @@ export class AuthController {
         try {
             const userRef = (req as any).user;
 
-            // Guest bypass for test phone numbers
-            const guestNumbers = ["+233000000000", "+233000000001", "+23300000000", "+23300000001"];
-            if (userRef && guestNumbers.includes(userRef.phoneNumber)) {
-                const guestId = (userRef.phoneNumber === "+233000000000" || userRef.phoneNumber === "+23300000000") 
-                    ? "00000000-0000-0000-0000-000000000000" 
-                    : "00000000-0000-0000-0000-000000000001";
-                const guestEmail = (userRef.phoneNumber === "+233000000000" || userRef.phoneNumber === "+23300000000") ? "guest@velohub.dev" : "admin2@velohub.dev";
-                return res.status(200).json({
-                    id: guestId,
-                    phoneNumber: userRef.phoneNumber,
-                    email: guestEmail,
-                    status: "active",
-                    roles: ["super_admin", "admin"],
-                    full_name: "Guest Admin",
-                    created_date: new Date()
-                });
-            }
+            // A guest bypass here used to answer with roles
+            // ["super_admin","admin"] for four known phone numbers, which is
+            // what the admin dashboard reads to decide what to show. Removed:
+            // roles now come from the database for everyone.
 
             if (!userRef) {
                 return res.status(401).json({ message: "User not authenticated" });

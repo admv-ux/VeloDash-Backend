@@ -263,6 +263,31 @@ export class PlatformSettings {
     @Column({ type: "varchar", length: 32, nullable: true })
     conciergeContactPhone: string | null;
 
+    /**
+     * Stripe Identity is billed per verification: a document check plus an
+     * ID-number check on every attempt. It is OFF by default because it is a
+     * pure cost with no revenue behind it, and because November 2026 showed
+     * what an always-on default costs when nothing caps it.
+     */
+    @Column({ type: "boolean", default: false })
+    identityVerificationEnabled: boolean;
+
+    /**
+     * Which roles are asked to verify when it IS on. Buyers are absent on
+     * purpose: they hand us money, they are not handed any, so a document and
+     * selfie check buys us nothing and cost roughly half of the November bill.
+     */
+    @Column({ type: "varchar", length: 120, default: "driver,merchant" })
+    identityVerificationRoles: string;
+
+    /**
+     * Hard ceiling on verifications started per calendar day, across everyone.
+     * A spend cap, not a rate limit: it is the thing that makes a runaway
+     * loop or an abused endpoint cost tens of dollars instead of thousands.
+     */
+    @Column({ type: "integer", default: 50 })
+    identityVerificationDailyCap: number;
+
     @Column({ type: "boolean", default: true })
     isActive: boolean;
 

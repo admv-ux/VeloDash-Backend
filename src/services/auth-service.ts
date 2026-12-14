@@ -15,6 +15,7 @@ import { UserProfile } from "../models/user-profile";
 import { createServiceLogger } from "../utils/logger";
 import { hashPassword, verifyPassword } from "../utils/password";
 import { ReferralService } from "./referral-service";
+import { issueSessionToken } from "../utils/session-token";
 
 const log = createServiceLogger("AuthService");
 
@@ -174,6 +175,9 @@ export class AuthService {
         log.info("User login successful", { userId: user.id, isNewUser, hasProfile });
 
         return {
+            // The proof of login, kept instead of discarded. Without it the
+            // API had to trust a phone number on every later request.
+            token: issueSessionToken(user.id),
             user: {
                 id: user.id,
                 is_new_user: isNewUser,
@@ -241,6 +245,7 @@ export class AuthService {
         log.info("User registered with password", { userId: user.id });
 
         return {
+            token: issueSessionToken(user.id),
             user: {
                 id: user.id,
                 phoneNumber: user.phoneNumber,
@@ -287,6 +292,7 @@ export class AuthService {
         log.info("User login with password successful", { userId: user.id });
 
         return {
+            token: issueSessionToken(user.id),
             user: {
                 id: user.id,
                 phoneNumber: user.phoneNumber,
@@ -530,6 +536,7 @@ export class AuthService {
 
         return {
             message: isNewUser ? 'Account created' : 'Signed in',
+            token: issueSessionToken(user.id),
             user: {
                 id: user.id,
                 phoneNumber: user.phoneNumber,

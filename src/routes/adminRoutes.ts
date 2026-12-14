@@ -4,6 +4,7 @@ import { AdminShopController } from "../controllers/AdminShopController";
 import { AppearanceController } from "../controllers/AppearanceController";
 import { ConciergeController } from "../controllers/ConciergeController";
 import { SeoController } from "../controllers/SeoController";
+import { IdentityController } from "../controllers/IdentityController";
 import { CatalogueFeedController } from "../controllers/CatalogueFeedController";
 import { apiKeyMiddleware } from "../middleware/api-key-middleware";
 import { requireRole } from "../middleware/role-middleware";
@@ -16,6 +17,7 @@ const adminShopController = new AdminShopController();
 const appearanceController = new AppearanceController();
 const conciergeController = new ConciergeController();
 const seoController = new SeoController();
+const identityController = new IdentityController();
 const catalogueFeedController = new CatalogueFeedController();
 
 // All admin routes require API Key and Admin Role
@@ -1779,6 +1781,9 @@ router.post("/concierge/feeds/:id/rotate", adminRole, catalogueFeedController.ro
 // The sitemap is built from the live catalogue and cached, so after an import
 // or a reprice the desk can push the new products at crawlers immediately
 // rather than waiting out the cache.
+router.get("/identity", adminRole, identityController.adminGet);
+router.put("/identity", adminRole, identityController.adminSet);
+
 router.get("/shop/sitemap", adminRole, seoController.stats);
 router.post("/shop/sitemap/rebuild", adminRole, seoController.rebuild);
 

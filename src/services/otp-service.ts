@@ -1,4 +1,5 @@
 import { AppDataSource } from "../db/data-source";
+import { isDemoNumber, demoOtpMatches } from "../config/demo-access";
 import { Otp } from "../models/otp";
 import { PreludeService } from "./prelude-service";
 import { MoreThan } from "typeorm";
@@ -16,16 +17,15 @@ export class OtpService {
         log.info("OTP verification requested for phone number", { phoneNumber: "[MASKED]", channel });
         authEventsTotal.inc({ event: "otp_requested", channel });
 
-        // Bypass Prelude for test numbers
-        const testNumbers = ["+233000000000", "+233000000001", "+23300000000", "+23300000001"];
-        if (testNumbers.includes(phoneNumber)) {
+        // Bypass Prelude for the configured store-review demo numbers only.
+        if (isDemoNumber(phoneNumber)) {
             log.info("Bypassing Prelude for test phone number", { phoneNumber });
             
             // Store a local record for the bypass code 123456
             await this.otpRepository.delete({ phoneNumber });
             const otp = this.otpRepository.create({
                 phoneNumber,
-                code: "123456",
+                code: process.env.DEMO_OTP_CODE || "",
                 expiresAt: new Date(Date.now() + 30 * 60000), // 30 mins
                 channel,
             });
@@ -88,10 +88,11 @@ export class OtpService {
     }
 
     async verifyOtp(phoneNumber: string, code: string): Promise<boolean> {
-        // Bypass for test numbers
-        const testNumbers = ["+233000000000", "+233000000001", "+23300000000", "+23300000001"];
-        if (testNumbers.includes(phoneNumber) && code === "123456") {
-            log.info("OTP bypass successful for test phone number", { phoneNumber });
+        // Bypass for the configured store-review demo numbers only. Both the
+        // number list and the code come from the environment; neither has a
+        // default, so an unconfigured deployment has no bypass.
+        if (demoOtpMatches(phoneNumber, code)) {
+            log.info("OTP bypass used by a configured demo number", { phoneNumber });
             return true;
         }
 

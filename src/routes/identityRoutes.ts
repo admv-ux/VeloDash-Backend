@@ -1,10 +1,32 @@
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import { IdentityController } from "../controllers/IdentityController";
 import { apiKeyMiddleware } from "../middleware/api-key-middleware";
 import { requireRole } from "../middleware/role-middleware";
 
 const router = Router();
 const identityController = new IdentityController();
+
+/**
+ * Starting a verification costs real money, so the ceiling is deliberately
+ * low: a person verifies once, twice if the first document is rejected.
+ * Anything beyond that in an hour is a loop or an abuser, not a user.
+ */
+const sessionLimiter = rateLimit({
+    windowMs: 60 * 60 * 1000,
+    limit: 5,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: "Too many verification attempts. Please try again later." },
+});
+
+/** Reading status is cheap, but it should not be a free database scan either. */
+const statusLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+});
 
 /**
  * @openapi
@@ -57,7 +79,7 @@ router.use(apiKeyMiddleware);
  *         description: Unauthorized
  */
 // Typically drivers and merchants need this.
-router.post("/identity-session", requireRole(["driver", "merchant", "buyer"]), identityController.createSession);
+router.post("/identity-session", sessionLimiter, requireRole(["driver", "merchant", "buyer"]), identityController.createSession);
 
 /**
  * @openapi
@@ -71,6 +93,6 @@ router.post("/identity-session", requireRole(["driver", "merchant", "buyer"]), i
  *       200:
  *         description: Status (unverified | pending | verified | failed) + updatedAt
  */
-router.get("/identity-status", requireRole(["driver", "merchant", "buyer"]), identityController.getStatus);
+router.get("/identity-status", statusLimiter, requireRole(["driver", "merchant", "buyer"]), identityController.getStatus);
 
 export default router;

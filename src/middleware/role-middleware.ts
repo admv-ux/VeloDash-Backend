@@ -6,6 +6,7 @@ import { Role, RoleType } from "../models/role";
 import { validatePhoneNumber } from "../utils/phone-validator";
 import { createServiceLogger } from "../utils/logger";
 import { bearerFrom, verifySessionToken, adminRequiresToken } from "../utils/session-token";
+import { isDemoNumber } from "../config/demo-access";
 
 const log = createServiceLogger("RoleMiddleware");
 
@@ -87,8 +88,15 @@ const getUserFromRequest = async (req: AuthRequest): Promise<UserAuthResult> => 
     return { user, phoneNumber, phoneValidation: { valid: true, formatted: phoneNumber } };
   }
 
+  // A configured demo number is not a real subscriber line, so it fails
+  // format validation. Skip only the format check: the account is then looked
+  // up, and admitted, exactly like anyone else, with whatever roles it holds.
+  const skipFormatCheck = isDemoNumber(phoneNumber);
+
   // Validate phone number format
-  const phoneValidation = validatePhoneNumber(phoneNumber);
+  const phoneValidation = skipFormatCheck
+    ? { valid: true, formatted: phoneNumber }
+    : validatePhoneNumber(phoneNumber);
   if (!phoneValidation.valid) {
     return {
       error: {
@@ -189,7 +197,12 @@ export const requireRole = (requiredRoles: string[]) => {
       // number used to be enough to read every customer record. Once the
       // dashboard and app ship tokens this is switched on and the legacy
       // header stops being accepted anywhere privileged.
-      const wantsPrivilege = requiredRoles.some(r => PRIVILEGED_ROLES.includes(r));
+      // every, not some. Several ordinary app routes list admin alongside
+      // buyer/driver/merchant (search, products, ratings), and gating those
+      // would have logged every app user out of the shop. A route is only an
+      // admin route when nothing but an admin role can reach it.
+      const wantsPrivilege =
+        requiredRoles.length > 0 && requiredRoles.every(r => PRIVILEGED_ROLES.includes(r));
       if (wantsPrivilege && adminRequiresToken() && !result.viaToken) {
         log.warn("Privileged route refused: no session token", {
           url: req.originalUrl,

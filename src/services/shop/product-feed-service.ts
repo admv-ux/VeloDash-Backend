@@ -54,6 +54,34 @@ export function cleanText(raw: string | null | undefined, max: number): string {
         .trim();
 }
 
+/**
+ * Shorten a title to the limit without cutting a word in half.
+ *
+ * 77 of the catalogue's titles are over Google's 150, and almost all of them
+ * are compatibility lists: a charger that names forty laptop models, braiding
+ * hair that repeats its own name four times. The front of such a title is the
+ * part that identifies the product, so the cut is made at the first clause
+ * break inside the limit and otherwise at the last whole word. A hard slice
+ * leaves "Flex 5-14" dangling, which reads as a defect rather than a product.
+ */
+export function shortenTitle(raw: string | null | undefined, max = MAX_TITLE): string {
+    const clean = cleanText(raw, 10_000);
+    if (clean.length <= max) return clean;
+
+    const window = clean.slice(0, max);
+    // A separator the supplier itself used to end the useful part.
+    const clause = Math.max(
+        window.lastIndexOf(";"),
+        window.lastIndexOf(" | "),
+        window.lastIndexOf(" - "),
+        window.lastIndexOf(" , "),
+    );
+    if (clause > max * 0.4) return window.slice(0, clause).trim();
+
+    const space = window.lastIndexOf(" ");
+    return (space > max * 0.5 ? window.slice(0, space) : window).trim();
+}
+
 /** Google wants "12.34 USD", always two decimals. */
 export function money(amount: number | string | null | undefined): string {
     const n = Number(amount);
@@ -68,7 +96,7 @@ export function money(amount: number | string | null | undefined): string {
  */
 export function toFeedItem(p: ShopProduct, baseUrl: string): FeedItem | null {
     const price = money(p.retailPrice);
-    const title = cleanText(p.name, MAX_TITLE);
+    const title = shortenTitle(p.name);
     const image = p.image || (Array.isArray(p.images) ? p.images[0] : null);
     if (!price || !title || !image) return null;
     if (!/^https?:\/\//i.test(image)) return null;

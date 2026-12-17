@@ -1,5 +1,5 @@
 import {
-    cleanText, money, toFeedItem, csvCell, buildCsv, buildXml,
+    cleanText, money, toFeedItem, csvCell, buildCsv, buildXml, shortenTitle,
     MAX_TITLE, MAX_DESCRIPTION, FEED_COUNTRY, FEED_CURRENCY, FeedItem,
 } from "../src/services/shop/product-feed-service";
 
@@ -206,5 +206,59 @@ describe("the CSV feed", () => {
     it("survives a description with a newline in it", () => {
         const c = buildCsv([toFeedItem(product({ description: "line one\nline two" }), BASE)!]);
         expect(c.trimEnd().split("\r\n")).toHaveLength(2);
+    });
+});
+
+/**
+ * 77 of the catalogue's titles are over Google's limit, and they are the ones
+ * where the cut shows: compatibility lists for chargers and hair extensions.
+ */
+describe("shortenTitle", () => {
+    it("leaves a short title exactly as it is", () => {
+        expect(shortenTitle("12-Piece Silicone Utensil Set")).toBe("12-Piece Silicone Utensil Set");
+    });
+
+    it("never exceeds the limit", () => {
+        const long = "65W AC Charger Fit for Lenovo IdeaPad " + "Flex 5-1470 ".repeat(30);
+        expect(shortenTitle(long).length).toBeLessThanOrEqual(MAX_TITLE);
+    });
+
+    it("cuts at the supplier's own semicolon", () => {
+        const head = "65W AC Charger for Lenovo IdeaPad 3 5 Flex 5 4 6 11 14 15 Flex-14 Flex-15";
+        const title = `${head}; Lenovo Ideapad ${"1 2 3 4 5 6 7 8 9 ".repeat(8)}`;
+        expect(title.length).toBeGreaterThan(MAX_TITLE);
+        const out = shortenTitle(title);
+        expect(out).toBe(head);
+        expect(out).not.toContain(";");
+    });
+
+    it("cuts at a word when there is no clause break", () => {
+        const title = "Human Braiding Hair for Boho Braids " + "Deep Wave Bundles ".repeat(12);
+        const out = shortenTitle(title);
+        expect(out.length).toBeLessThanOrEqual(MAX_TITLE);
+        // The tail is a whole word, not half of one.
+        expect(title.split(" ")).toContain(out.split(" ").pop());
+    });
+
+    it("ignores a separator too near the start to be the whole product", () => {
+        const title = "A - " + "x".repeat(300);
+        const out = shortenTitle(title);
+        expect(out).not.toBe("A");
+        expect(out.length).toBeLessThanOrEqual(MAX_TITLE);
+    });
+
+    it("strips markup and collapses space first", () => {
+        expect(shortenTitle("<b>Hello</b>   there")).toBe("Hello there");
+    });
+
+    it.each([null, undefined, ""])("returns empty for %p", (v) => {
+        expect(shortenTitle(v as any)).toBe("");
+    });
+
+    it("is what the feed row uses", () => {
+        const long = "Charger " + "Model-1234 ".repeat(40);
+        const item = toFeedItem(product({ name: long }), BASE);
+        expect(item!.title.length).toBeLessThanOrEqual(MAX_TITLE);
+        expect(item!.title.endsWith("Model-1234")).toBe(true);
     });
 });

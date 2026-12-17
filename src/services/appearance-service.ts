@@ -57,7 +57,10 @@ const DEFAULT_SEASONS: Array<Partial<SiteSeason>> = [
         headerColor: "#0b1120",
         effect: SeasonEffect.FIREWORKS, effectIntensity: 55,
         decoration: SeasonDecoration.SPARKLE,
-        bannerText: "Happy New Year. Free delivery on your first order of the year.",
+        // Delivery is already included for United States addresses and quoted
+        // per country everywhere else, so "free delivery" as a New Year offer
+        // was either old news or untrue depending on where you live.
+        bannerText: "Happy New Year. Duty included on every order, delivery shown before you pay.",
     },
     {
         key: "valentines",
@@ -68,7 +71,7 @@ const DEFAULT_SEASONS: Array<Partial<SiteSeason>> = [
         headerColor: "#4c0519",
         effect: SeasonEffect.HEARTS, effectIntensity: 45,
         decoration: SeasonDecoration.HEART,
-        bannerText: "Gifts that arrive in time. Order by the 13th.",
+        bannerText: "Valentine's gifts, duty included and delivery shown before you pay.",
     },
     {
         key: "easter",
@@ -131,6 +134,19 @@ const DEFAULT_SEASONS: Array<Partial<SiteSeason>> = [
         bannerText: "Black Friday is live. The lowest prices we run all year.",
     },
     {
+        key: "boxing_day",
+        name: "Boxing Day",
+        startMonth: 12, startDay: 26, endMonth: 12, endDay: 26,
+        // Above Christmas, which still covers the 26th, so the one day reads
+        // as its own rather than as the tail of the week before.
+        priority: 95,
+        primaryColor: "#0f7b3d", secondaryColor: "#c81e3c", accentColor: "#d4af37",
+        headerColor: "#0b2e1c",
+        effect: SeasonEffect.SPARKLES, effectIntensity: 40,
+        decoration: SeasonDecoration.NONE,
+        bannerText: "Boxing Day. Spend the voucher on something you actually chose.",
+    },
+    {
         key: "christmas",
         name: "Christmas",
         startMonth: 12, startDay: 1, endMonth: 12, endDay: 26,
@@ -139,7 +155,11 @@ const DEFAULT_SEASONS: Array<Partial<SiteSeason>> = [
         headerColor: "#0b2e1c",
         effect: SeasonEffect.SNOW, effectIntensity: 55,
         decoration: SeasonDecoration.SANTA_HAT,
-        bannerText: "Order by 18 December for delivery before Christmas.",
+        // No delivery date. Stock ships from a supplier on an estimate we do
+        // not control, and the shipping page says plainly that we will not
+        // print a figure we cannot stand behind. A banner that promises one
+        // anyway is the same promise, in the place most people read it.
+        bannerText: "Shopping for Christmas? Order today to give your gift the best chance.",
     },
 ];
 

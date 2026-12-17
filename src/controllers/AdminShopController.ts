@@ -12,6 +12,8 @@ import { loadPricingPolicy, loadFreightLimits } from "../services/shop/pricing-p
 import { ShopRepriceService } from "../services/shop/reprice-service";
 import { MerchantApplicationService, MerchantApplicationError } from "../services/shop/merchant-application-service";
 import { MerchantApplicationStatus } from "../models/merchant-application";
+import { basketRecoveryService } from "../services/shop/basket-recovery-service";
+import { emailCaptureService, CaptureError } from "../services/shop/email-capture-service";
 import logger from "../utils/logger";
 
 const log = logger.child({ controller: "AdminShop" });
@@ -498,6 +500,80 @@ export class AdminShopController {
         log.error(fallback, { error: (e as Error).message });
         res.status(502).json({ success: false, message: (e as Error).message || fallback });
     }
+
+    /** The first order offer, the list it has built, and who asked to leave. */
+    welcomeOffer = async (_req: Request, res: Response) => {
+        try {
+            res.json(await emailCaptureService.stats());
+        } catch (e) {
+            log.error("welcomeOffer failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not load the welcome offer" });
+        }
+    };
+
+    /**
+     * Set the offer. The code has to be created in Stripe first: this stores
+     * the string and nothing more, and an offer with no code stays off.
+     */
+    setWelcomeOffer = async (req: Request, res: Response) => {
+        try {
+            const policy = await emailCaptureService.setPolicy({
+                enabled: req.body?.enabled,
+                label: req.body?.label,
+                code: req.body?.code,
+            });
+            res.json({ policy });
+        } catch (e) {
+            if (e instanceof CaptureError) {
+                res.status(e.statusCode).json({ message: e.message });
+                return;
+            }
+            log.error("setWelcomeOffer failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not save the welcome offer" });
+        }
+    };
+
+    /** What abandoned baskets are costing, and whether the nudge is on. */
+    basketRecovery = async (_req: Request, res: Response) => {
+        try {
+            res.json(await basketRecoveryService.stats());
+        } catch (e) {
+            log.error("basketRecovery failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not load basket recovery" });
+        }
+    };
+
+    /**
+     * Turn the nudge on or off and set how long to wait.
+     *
+     * This is the switch that decides whether email reaches real customers, so
+     * it is logged loudly by the service and lives behind the admin role.
+     */
+    setBasketRecovery = async (req: Request, res: Response) => {
+        try {
+            const policy = await basketRecoveryService.setPolicy({
+                enabled: req.body?.enabled,
+                delayMinutes: req.body?.delayMinutes,
+            });
+            res.json({ policy });
+        } catch (e) {
+            res.status(400).json({ message: (e as Error).message });
+        }
+    };
+
+    /**
+     * Sweep now instead of waiting for the next tick. Still refuses to send
+     * anything while the switch is off.
+     */
+    runBasketRecovery = async (_req: Request, res: Response) => {
+        try {
+            const base = (process.env.SHOP_BASE_URL || "https://shopvelodash.com").replace(/\/+$/, "");
+            res.json(await basketRecoveryService.runOnce(base));
+        } catch (e) {
+            log.error("runBasketRecovery failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not run basket recovery" });
+        }
+    };
 
     listApplications = async (req: Request, res: Response) => {
         const status = req.query.status as MerchantApplicationStatus | undefined;

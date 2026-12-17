@@ -288,6 +288,38 @@ export class PlatformSettings {
     @Column({ type: "integer", default: 50 })
     identityVerificationDailyCap: number;
 
+    /**
+     * Emailing someone about the basket they left is outward-facing, so it
+     * ships off and an operator turns it on once they are happy with the
+     * wording. Off also means a test import cannot mail real shoppers.
+     */
+    @Column({ type: "boolean", default: false })
+    shopBasketRecoveryEnabled: boolean;
+
+    /** How long to wait before the nudge. Too soon reads as surveillance. */
+    @Column({ type: "integer", default: 60 })
+    shopBasketRecoveryDelayMinutes: number;
+
+    /**
+     * Whether the storefront asks for an email in exchange for a first order
+     * discount. Off by default: a signup box that promises a code nobody has
+     * created in Stripe is worse than no box at all.
+     */
+    @Column({ type: "boolean", default: false })
+    shopEmailCaptureEnabled: boolean;
+
+    /**
+     * The promotion code, exactly as it was created in Stripe. It is emailed
+     * to whoever signs up and never rendered on the page, so the address has
+     * to be real before the code is worth anything.
+     */
+    @Column({ type: "varchar", length: 60, default: "" })
+    shopWelcomeDiscountCode: string;
+
+    /** What the offer is called on the page, for example "10% off your first order". */
+    @Column({ type: "varchar", length: 120, default: "10% off your first order" })
+    shopWelcomeDiscountLabel: string;
+
     @Column({ type: "boolean", default: true })
     isActive: boolean;
 

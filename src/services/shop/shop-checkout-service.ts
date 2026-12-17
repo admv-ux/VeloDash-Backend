@@ -295,11 +295,63 @@ export class ShopCheckoutService {
         });
         await this.orderRepo.save(order);
 
+        const session = await this.openSession({
+            order,
+            items,
+            shippingTotal,
+            country,
+            successUrl: params.successUrl,
+            cancelUrl: params.cancelUrl,
+        });
+
+        order.stripeSessionId = session.id;
+        await this.orderRepo.save(order);
+
+        log.info("Checkout session created", {
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            total: order.total,
+            lines: items.length,
+        });
+
+        return {
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            // The charge, not the goods. This read `subtotal`, which was the
+            // same number back when shipping was always zero and silently
+            // became wrong the moment a destination could add to it.
+            subtotal,
+            shippingTotal,
+            total,
+            country,
+            checkoutUrl: session.url || "",
+        };
+    }
+
+    /**
+     * Open a Stripe hosted Checkout session for an order row that already
+     * exists. Shared by a first checkout and by resuming an abandoned one, so
+     * the two cannot drift apart on what the shopper is charged or which
+     * country they may ship to.
+     */
+    private async openSession(args: {
+        order: ShopOrder;
+        items: ShopOrderLine[];
+        shippingTotal: number;
+        country: string;
+        successUrl: string;
+        cancelUrl: string;
+    }): Promise<Stripe.Checkout.Session> {
+        const { order, items, shippingTotal, country } = args;
         const stripe = paymentProviderRegistry.getStripeProvider().client;
         let session: Stripe.Checkout.Session;
         try {
             session = await stripe.checkout.sessions.create({
                 mode: "payment",
+                // Lets a code created in Stripe work without us building a
+                // discount engine, which is what a recovery or welcome offer
+                // needs. No code means no change to what anyone pays.
+                allow_promotion_codes: true,
                 // Stripe rejects an empty string here, so only send a real one.
                 ...(order.email ? { customer_email: order.email } : {}),
                 line_items: [
@@ -332,8 +384,8 @@ export class ShopCheckoutService {
                 // whole list here would let a shopper pick a destination we
                 // did not quote and ship it at a loss.
                 shipping_address_collection: { allowed_countries: [country] as any },
-                success_url: params.successUrl.replace("{ORDER_ID}", order.id),
-                cancel_url: params.cancelUrl,
+                success_url: args.successUrl.replace("{ORDER_ID}", order.id),
+                cancel_url: args.cancelUrl.replace("{ORDER_ID}", order.id),
                 // Both ids travel with the session: the first is what the
                 // webhook looks the order up by, the second is for a human
                 // reading the Stripe dashboard.
@@ -355,25 +407,75 @@ export class ShopCheckoutService {
 
         order.stripeSessionId = session.id;
         await this.orderRepo.save(order);
+        return session;
+    }
 
-        log.info("Checkout session created", {
-            orderId: order.id,
-            orderNumber: order.orderNumber,
-            total: order.total,
-            lines: items.length,
+    /**
+     * Send a shopper back to pay for a basket they already built.
+     *
+     * The stored lines and totals are used as they are, never re-quoted: the
+     * price shown when they filled the basket is the price they get, and a
+     * silent increase on the way back from a recovery email is the fastest way
+     * to lose the sale twice. Nothing here can touch a paid order.
+     */
+    async resumeCheckout(params: {
+        orderId: string;
+        successUrl: string;
+        cancelUrl: string;
+    }): Promise<{ checkoutUrl: string; orderNumber: string; total: number }> {
+        const order = await this.orderRepo.findOne({ where: { id: params.orderId } });
+        if (!order) throw new CheckoutError("We could not find that order", 404);
+        if (order.status === ShopOrderStatus.PAID) {
+            throw new CheckoutError("That order is already paid", 409);
+        }
+        if (order.status === ShopOrderStatus.CANCELLED) {
+            throw new CheckoutError("That order was cancelled", 409);
+        }
+
+        // An open session still has a usable URL, so reuse it rather than
+        // leaving two live sessions able to charge the same basket.
+        if (order.stripeSessionId) {
+            try {
+                const stripe = paymentProviderRegistry.getStripeProvider().client;
+                const existing = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
+                if (existing.status === "open" && existing.url) {
+                    return {
+                        checkoutUrl: existing.url,
+                        orderNumber: order.orderNumber,
+                        total: Number(order.total),
+                    };
+                }
+            } catch (e) {
+                // A session Stripe no longer knows about is the same as none.
+                log.warn("Could not read the old checkout session", {
+                    orderId: order.id,
+                    error: (e as Error).message,
+                });
+            }
+        }
+
+        const items = Array.isArray(order.items) ? order.items : [];
+        if (items.length === 0) throw new CheckoutError("That basket is empty", 409);
+
+        const session = await this.openSession({
+            order,
+            items,
+            shippingTotal: Number(order.shippingTotal) || 0,
+            country: order.shippingCountry || "US",
+            successUrl: params.successUrl,
+            cancelUrl: params.cancelUrl,
         });
 
+        // A failed attempt becomes live again, so the confirmation page polls
+        // instead of telling the shopper their payment did not work.
+        order.status = ShopOrderStatus.AWAITING_PAYMENT;
+        await this.orderRepo.save(order);
+
+        log.info("Checkout resumed", { orderId: order.id, orderNumber: order.orderNumber });
         return {
-            orderId: order.id,
-            orderNumber: order.orderNumber,
-            // The charge, not the goods. This read `subtotal`, which was the
-            // same number back when shipping was always zero and silently
-            // became wrong the moment a destination could add to it.
-            subtotal,
-            shippingTotal,
-            total,
-            country,
             checkoutUrl: session.url || "",
+            orderNumber: order.orderNumber,
+            total: Number(order.total),
         };
     }
 

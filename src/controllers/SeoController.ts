@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { sitemapService } from "../services/shop/sitemap-service";
+import { productFeedService } from "../services/shop/product-feed-service";
 import { createServiceLogger } from "../utils/logger";
 
 const log = createServiceLogger("SeoController");
@@ -33,6 +34,66 @@ export class SeoController {
             // A 500 here is better than an empty urlset: an empty sitemap
             // tells a crawler the shop has no pages, and it believes it.
             res.status(500).send("Could not build the sitemap");
+        }
+    };
+
+    /**
+     * GET /feeds/google-shopping.xml
+     *
+     * The Merchant Center feed. Reached at shopvelodash.com/feeds/... through
+     * the same nginx proxy as the sitemap, because Google fetches it from the
+     * storefront host and the links inside must be on that host too.
+     */
+    googleFeedXml = async (_req: Request, res: Response) => {
+        try {
+            const { body, count, cached } = await productFeedService.xml(shopBaseUrl());
+            res.setHeader("Content-Type", "application/xml; charset=utf-8");
+            res.setHeader("Cache-Control", "public, max-age=3600");
+            res.setHeader("X-Feed-Items", String(count));
+            res.setHeader("X-Feed-Cached", cached ? "1" : "0");
+            res.send(body);
+        } catch (e) {
+            log.error("google feed xml failed", { error: (e as Error).message });
+            // Same reasoning as the sitemap: an empty feed would tell Google
+            // to delist everything, so fail loudly instead.
+            res.status(500).send("Could not build the product feed");
+        }
+    };
+
+    /** GET /feeds/google-shopping.csv - the same rows for a manual upload. */
+    googleFeedCsv = async (_req: Request, res: Response) => {
+        try {
+            const { body, count, cached } = await productFeedService.csv(shopBaseUrl());
+            res.setHeader("Content-Type", "text/csv; charset=utf-8");
+            res.setHeader("Content-Disposition", 'attachment; filename="google-shopping.csv"');
+            res.setHeader("Cache-Control", "public, max-age=3600");
+            res.setHeader("X-Feed-Items", String(count));
+            res.setHeader("X-Feed-Cached", cached ? "1" : "0");
+            res.send(body);
+        } catch (e) {
+            log.error("google feed csv failed", { error: (e as Error).message });
+            res.status(500).send("Could not build the product feed");
+        }
+    };
+
+    /** GET /admin/shop/feed - feed health for the dashboard. */
+    feedStats = async (_req: Request, res: Response) => {
+        try {
+            res.json(await productFeedService.stats(shopBaseUrl()));
+        } catch (e) {
+            log.error("feed stats failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not read the product feed" });
+        }
+    };
+
+    /** POST /admin/shop/feed/rebuild - drop the cache after an import. */
+    feedRebuild = async (_req: Request, res: Response) => {
+        try {
+            productFeedService.clear();
+            res.json({ message: "Product feed rebuilt", ...(await productFeedService.stats(shopBaseUrl())) });
+        } catch (e) {
+            log.error("feed rebuild failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not rebuild the product feed" });
         }
     };
 

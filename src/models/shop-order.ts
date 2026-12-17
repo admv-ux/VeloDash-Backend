@@ -176,4 +176,15 @@ export class ShopOrder {
 
     @UpdateDateColumn()
     updatedAt: Date;
+    /**
+     * When we emailed this shopper about the basket they left. November 2026
+     * had twenty abandoned checkouts and not one follow-up, so the column
+     * exists to make sure we send once and only once.
+     */
+    @Column({ type: "timestamp", nullable: true })
+    recoveryEmailSentAt: Date | null;
+
+    @Column({ type: "integer", default: 0 })
+    recoveryEmailCount: number;
+
 }

@@ -321,6 +321,79 @@ export class EmailService {
 
     /* ── Convenience methods ── */
 
+    /**
+     * The code somebody asked for by giving us their address.
+     *
+     * Solicited, one message, and the only place the code exists: that is what
+     * makes the address worth asking for.
+     */
+    static async sendWelcomeOffer(params: {
+        to: string;
+        code: string;
+        label: string;
+        shopUrl: string;
+    }): Promise<boolean> {
+        const code = this.esc(params.code);
+        const label = this.esc(params.label);
+        const url = this.esc(params.shopUrl);
+        const inner = `<p style="margin:0 0 12px 0">Here is your code for ${label}.</p>
+            <p style="margin:0 0 20px 0"><span style="display:inline-block;border:2px dashed #123C86;border-radius:10px;padding:12px 24px;font-family:monospace;font-size:20px;font-weight:700;letter-spacing:2px;color:#123C86">${code}</span></p>
+            <p style="margin:0 0 20px 0">Enter it at checkout, in the box marked "Add promotion code".</p>
+            <p style="margin:0 0 20px 0"><a href="${url}" style="background:#123C86;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;display:inline-block">Start shopping</a></p>
+            <p style="margin:0;font-size:13px;color:#54617A">You are getting this because you asked for the code on our site. Reply with "stop" and we will not write again.</p>`;
+        return this.send({
+            to: params.to,
+            subject: `Your code: ${params.label}`,
+            html: this.renderEmail("Welcome to VeloDash", inner, `Your code for ${params.label}`),
+            text: `Here is your code for ${params.label}:\n\n${params.code}\n\nEnter it at checkout, in the box marked "Add promotion code".\n\n${params.shopUrl}\n\nYou are getting this because you asked for the code on our site. Reply with "stop" and we will not write again.`,
+        });
+    }
+
+    /** Escapes a product name so a stray < cannot break the email body. */
+    private static esc(value: string): string {
+        return String(value ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;");
+    }
+
+    /**
+     * The nudge for a basket someone started and left.
+     *
+     * Deliberately one plain email with one link, no countdown and no second
+     * chaser: the goal is to finish a purchase the shopper already chose, and
+     * a sequence that keeps arriving is what gets a sending domain blocked.
+     */
+    static async sendBasketRecovery(params: {
+        to: string;
+        orderNumber: string;
+        itemNames: string[];
+        total: string;
+        currency: string;
+        resumeUrl: string;
+    }): Promise<boolean> {
+        const items = params.itemNames.slice(0, 5).map((n) => this.esc(n));
+        const more = params.itemNames.length - items.length;
+        const list = items.length
+            ? `<ul style="margin:0 0 16px 0;padding-left:20px">${items
+                  .map((n) => `<li style="margin:0 0 4px 0">${n}</li>`)
+                  .join("")}${more > 0 ? `<li style="margin:0">and ${more} more</li>` : ""}</ul>`
+            : "";
+        const url = this.esc(params.resumeUrl);
+        const inner = `<p style="margin:0 0 12px 0">You left something in your basket.</p>
+            ${list}
+            <p style="margin:0 0 20px 0">Total: <strong>${this.esc(params.currency)} ${this.esc(params.total)}</strong></p>
+            <p style="margin:0 0 20px 0"><a href="${url}" style="background:#123C86;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;display:inline-block">Finish your order</a></p>
+            <p style="margin:0;font-size:13px;color:#54617A">If you have changed your mind, no action is needed and we will not email you about this basket again.</p>`;
+        return this.send({
+            to: params.to,
+            subject: "You left something in your basket",
+            html: this.renderEmail("Still interested?", inner, `Your basket is saved - ${this.esc(params.currency)} ${this.esc(params.total)}`),
+            text: `You left something in your basket.\n\nTotal: ${params.currency} ${params.total}\n\nFinish your order: ${params.resumeUrl}\n\nIf you have changed your mind, no action is needed and we will not email you about this basket again.`,
+        });
+    }
+
     static async sendOrderConfirmation(to: string, orderId: string, total: string, currency: string): Promise<boolean> {
         const inner = `<p style="margin:0 0 12px 0">Your order <strong>#${orderId}</strong> has been confirmed.</p>
             <p style="margin:0">Total: <strong>${currency} ${total}</strong></p>`;

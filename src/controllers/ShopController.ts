@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import { ShopCatalogService } from "../services/shop/shop-catalog-service";
 import { MerchantApplicationService, MerchantApplicationError } from "../services/shop/merchant-application-service";
 import { ShopCheckoutService, CheckoutError } from "../services/shop/shop-checkout-service";
+import { emailCaptureService, CaptureError } from "../services/shop/email-capture-service";
 import logger from "../utils/logger";
 
 const log = logger.child({ controller: "Shop" });
@@ -115,6 +116,77 @@ export class ShopController {
         } catch (e) {
             log.error("getOrder failed", { error: (e as Error).message });
             res.status(500).json({ message: "Could not load order" });
+        }
+    };
+
+    /**
+     * POST /shop/orders/:id/resume
+     *
+     * Pay for a basket that was started and left. The order uuid is the only
+     * credential, exactly as it is for reading the order, and that is already
+     * the weakest thing it protects: the worst a stranger with the link can do
+     * here is pay someone else's bill.
+     */
+    resumeCheckout = async (req: Request, res: Response) => {
+        try {
+            const result = await this.checkout.resumeCheckout({
+                orderId: req.params.id,
+                successUrl: `${this.shopBaseUrl}/order/{ORDER_ID}`,
+                cancelUrl: `${this.shopBaseUrl}/order/{ORDER_ID}`,
+            });
+            res.json(result);
+        } catch (e) {
+            if (e instanceof CheckoutError) {
+                res.status(e.statusCode).json({ message: e.message });
+                return;
+            }
+            log.error("resumeCheckout failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not reopen that order" });
+        }
+    };
+
+    /**
+     * GET /shop/welcome-offer
+     *
+     * Says whether there is an offer and what it is called. Deliberately NOT
+     * the code: the code is the thing the email address buys.
+     */
+    welcomeOffer = async (_req: Request, res: Response) => {
+        try {
+            const policy = await emailCaptureService.policy();
+            res.json({ enabled: policy.enabled, label: policy.label });
+        } catch (e) {
+            log.error("welcomeOffer failed", { error: (e as Error).message });
+            // A failure here must not break the page it sits on.
+            res.json({ enabled: false, label: "" });
+        }
+    };
+
+    /** POST /shop/subscribe - take an email, send the code to it. */
+    subscribe = async (req: Request, res: Response) => {
+        try {
+            const result = await emailCaptureService.subscribe(req.body?.email, req.body?.source);
+            // The same answer whichever branch ran, so the form cannot be used
+            // to find out who is already on the list.
+            res.json({ ok: true, sent: result.sent });
+        } catch (e) {
+            if (e instanceof CaptureError) {
+                res.status(e.statusCode).json({ message: e.message });
+                return;
+            }
+            log.error("subscribe failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not sign you up just now" });
+        }
+    };
+
+    /** POST /shop/unsubscribe - and it always answers yes. */
+    unsubscribe = async (req: Request, res: Response) => {
+        try {
+            await emailCaptureService.unsubscribe(req.body?.email);
+            res.json({ ok: true });
+        } catch (e) {
+            log.error("unsubscribe failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not update that address" });
         }
     };
 

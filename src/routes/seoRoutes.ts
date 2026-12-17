@@ -21,4 +21,26 @@ const seo = new SeoController();
  */
 router.get("/sitemap.xml", seo.sitemap);
 
+/**
+ * @openapi
+ * /feeds/google-shopping.xml:
+ *   get:
+ *     tags: [Shop]
+ *     summary: Google Merchant Center product feed (US)
+ *     responses:
+ *       200: { description: An RSS 2.0 feed in the Google base namespace }
+ */
+router.get("/feeds/google-shopping.xml", seo.googleFeedXml);
+
+/**
+ * @openapi
+ * /feeds/google-shopping.csv:
+ *   get:
+ *     tags: [Shop]
+ *     summary: The same feed as a spreadsheet, for a manual upload
+ *     responses:
+ *       200: { description: A UTF-8 CSV }
+ */
+router.get("/feeds/google-shopping.csv", seo.googleFeedCsv);
+
 export default router;

@@ -1784,7 +1784,15 @@ router.post("/concierge/feeds/:id/rotate", adminRole, catalogueFeedController.ro
 router.get("/identity", adminRole, identityController.adminGet);
 router.put("/identity", adminRole, identityController.adminSet);
 
+router.get("/shop/welcome-offer", adminRole, adminShopController.welcomeOffer);
+router.put("/shop/welcome-offer", adminRole, adminShopController.setWelcomeOffer);
+router.get("/shop/basket-recovery", adminRole, adminShopController.basketRecovery);
+router.put("/shop/basket-recovery", adminRole, adminShopController.setBasketRecovery);
+router.post("/shop/basket-recovery/run", adminRole, adminShopController.runBasketRecovery);
+
 router.get("/shop/sitemap", adminRole, seoController.stats);
+router.get("/shop/feed", adminRole, seoController.feedStats);
+router.post("/shop/feed/rebuild", adminRole, seoController.feedRebuild);
 router.post("/shop/sitemap/rebuild", adminRole, seoController.rebuild);
 
 export default router;

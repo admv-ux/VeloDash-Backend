@@ -15,6 +15,7 @@ import { startScheduledRideDispatcher } from "./scripts/scheduled-ride-dispatche
 import { startOrderAutoCancel } from "./scripts/order-auto-cancel";
 import { startDriverFlagSuspender } from "./scripts/driver-flag-suspender";
 import { startBookingExpiry } from "./scripts/booking-expiry";
+import { startBasketRecovery } from "./scripts/basket-recovery";
 import { startShopCatalogSync } from "./scripts/shop-catalog-sync";
 import { startShopStoreSync } from "./scripts/shop-store-sync";
 
@@ -364,6 +365,7 @@ preSyncFixes()
         startBookingExpiry();
         startShopCatalogSync();
         startShopStoreSync();
+        startBasketRecovery();
       } catch (err) {
         logger.warn("Scheduled ride dispatcher failed to start", { error: (err as Error).message });
       }

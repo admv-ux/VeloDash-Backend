@@ -100,6 +100,28 @@ const checkoutLimiter = rateLimit({
 });
 
 /**
+ * The signup box is open to the internet and sends mail, so it is the tightest
+ * cap on the shop: enough for a household behind one address, not enough to
+ * walk a list of addresses through it.
+ */
+const subscribeLimiter = rateLimit({
+    windowMs: 60 * 60_000,
+    limit: 6,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: "Too many attempts. Please try again later." },
+});
+
+/** Reopening a basket creates a Stripe session, so it is capped like checkout. */
+const resumeLimiter = rateLimit({
+    windowMs: 60 * 60_000,
+    limit: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: "Too many attempts. Please try again later." },
+});
+
+/**
  * @openapi
  * /shop/checkout:
  *   post:
@@ -152,6 +174,40 @@ router.get("/shipping-countries", shop.getShippingCountries);
 
 /**
  * @openapi
+ * /shop/welcome-offer:
+ *   get:
+ *     tags: [Shop]
+ *     summary: Whether a first order offer is running, and what it is called
+ *     responses:
+ *       200: { description: The offer label, never the code }
+ */
+router.get("/welcome-offer", shop.welcomeOffer);
+
+/**
+ * @openapi
+ * /shop/subscribe:
+ *   post:
+ *     tags: [Shop]
+ *     summary: Give an email address in exchange for the first order code
+ *     responses:
+ *       200: { description: Accepted }
+ *       409: { description: No offer is running }
+ */
+router.post("/subscribe", subscribeLimiter, shop.subscribe);
+
+/**
+ * @openapi
+ * /shop/unsubscribe:
+ *   post:
+ *     tags: [Shop]
+ *     summary: Stop mailing an address
+ *     responses:
+ *       200: { description: Done }
+ */
+router.post("/unsubscribe", subscribeLimiter, shop.unsubscribe);
+
+/**
+ * @openapi
  * /shop/orders/{id}:
  *   get:
  *     tags: [Shop]
@@ -164,5 +220,19 @@ router.get("/shipping-countries", shop.getShippingCountries);
  *       404: { description: Not found }
  */
 router.get("/orders/:id", shop.getOrder);
+
+/**
+ * @openapi
+ * /shop/orders/{id}/resume:
+ *   post:
+ *     tags: [Shop]
+ *     summary: Reopen checkout for a basket that was never paid for
+ *     parameters:
+ *       - { in: path, name: id, required: true, schema: { type: string } }
+ *     responses:
+ *       200: { description: A fresh Stripe Checkout URL }
+ *       409: { description: Already paid, cancelled, or empty }
+ */
+router.post("/orders/:id/resume", resumeLimiter, shop.resumeCheckout);
 
 export default router;

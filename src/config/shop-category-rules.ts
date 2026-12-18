@@ -57,7 +57,7 @@ export const CATEGORY_RULES: CategoryRule[] = [
         // The case clause is written as "a phone word, then the word case"
         // because supplier titles list every model first: "For iPhone 7 8 11
         // 12 13 14 Plus XR XS Case".
-        test: /\b(charger|charging station|ac adapter|power adapter|power cord|watch bands?|watch strap|for (apple watch|fitbit)|screen protector|phone (mount|holder|stand))\b|\b(iphone|samsung|galaxy|pixel|phone)\b[^.]{0,60}\bcases?\b/i,
+        test: /\b(charger|charging station|ac adapter|power adapter|power cord|watch bands?|watch strap|apple watch|fitbit|screen protector|phone (mount|holder|stand)|airpods? ?(pro )?case|earbuds? case)\b|\b(iphone|samsung|galaxy|pixel|phone)\b[^.]{0,60}\bcases?\b/i,
     },
     // Lighting, which is where an LED strip belongs and not Clothing.
     {
@@ -69,12 +69,17 @@ export const CATEGORY_RULES: CategoryRule[] = [
     {
         id: 7,
         name: "Computers",
-        test: /\b(laptop|chromebook|notebook pc|desktop pc|portable monitor|screen extender|monitor for laptop|keyboard|wireless mouse|computer mouse|docking station)\b/i,
+        test: /\b(laptop|chromebook|chrome os|macbook|thinkpad|ideapad|notebook pc|desktop pc|portable monitor|screen extender|monitor for laptop|keyboard|wireless mouse|computer mouse|docking station)\b/i,
     },
     {
         id: 55,
         name: "Video Game Console Accessories",
         test: /\b(gaming controller|game controller|controller grips?|joy.?con|nintendo switch|xbox controller|playstation controller)\b/i,
+    },
+    {
+        id: 15,
+        name: "Handbags, Wallets & Cases",
+        test: /\b(tote bags?|handbags?|shoulder bags?|crossbody|clutch bags?|wallets?|purses?)\b/i,
     },
     {
         id: 23,
@@ -128,7 +133,7 @@ export const CATEGORY_RULES: CategoryRule[] = [
 export const OVERRIDABLE_CATEGORY_IDS = new Set<number>([25, 63]);
 
 /** Categories a rule is allowed to move a product INTO from the set above. */
-const OVERRIDE_TARGETS = new Set<number>([6, 7, 14, 55, 11, 48, 3]);
+const OVERRIDE_TARGETS = new Set<number>([6, 7, 14, 55, 11, 48, 3, 88, 23]);
 
 /** The first rule the name matches, or null. */
 export function ruleFor(name: string | null | undefined): CategoryRule | null {

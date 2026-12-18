@@ -1800,4 +1800,8 @@ router.get("/shop/feed", adminRole, seoController.feedStats);
 router.post("/shop/feed/rebuild", adminRole, seoController.feedRebuild);
 router.post("/shop/sitemap/rebuild", adminRole, seoController.rebuild);
 
+// Drops the cached copy of the storefront's index.html, so a new storefront
+// build is picked up without waiting out the ten-minute cache.
+router.post("/shop/prerender/refresh", adminRole, seoController.refreshShell);
+
 export default router;

@@ -43,4 +43,12 @@ router.get("/feeds/google-shopping.xml", seo.googleFeedXml);
  */
 router.get("/feeds/google-shopping.csv", seo.googleFeedCsv);
 
+/**
+ * The storefront's own pages, with the head tags filled in before the HTML
+ * leaves the server. nginx proxies the indexable routes to /render<path>.
+ *
+ * Last, so it can never shadow the sitemap or the feeds above it.
+ */
+router.get("/render/*", seo.page);
+
 export default router;

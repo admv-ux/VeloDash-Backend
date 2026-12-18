@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { sitemapService } from "../services/shop/sitemap-service";
 import { productFeedService } from "../services/shop/product-feed-service";
+import { prerenderService } from "../services/shop/prerender-service";
 import { createServiceLogger } from "../utils/logger";
 
 const log = createServiceLogger("SeoController");
@@ -95,6 +96,48 @@ export class SeoController {
             log.error("feed rebuild failed", { error: (e as Error).message });
             res.status(500).json({ message: "Could not rebuild the product feed" });
         }
+    };
+
+    /**
+     * GET /render/<storefront path>
+     *
+     * The storefront page with its head tags already filled in. nginx sends
+     * the indexable routes here and falls back to the static file if this is
+     * unavailable, so the worst case is the behaviour the shop had before.
+     *
+     * Never cached at the edge for long: a price or a stock state in the head
+     * has to match the page, and ten minutes of a wrong price in a link
+     * preview is cheaper than an hour of it.
+     */
+    page = async (req: Request, res: Response) => {
+        // Mounted at /render/*, so the storefront path is whatever follows.
+        const path = `/${String((req.params as Record<string, string>)[0] || "").replace(/^\/+/, "")}`;
+        try {
+            const query: Record<string, string | undefined> = {};
+            for (const [k, v] of Object.entries(req.query)) {
+                if (typeof v === "string") query[k] = v;
+            }
+            const result = await prerenderService.render(path, query, shopBaseUrl());
+            if (!result) {
+                // Not a route this service knows. 404 lets nginx hand it back
+                // to the static site rather than invent a page for it.
+                res.status(404).send("Not a rendered route");
+                return;
+            }
+            res.setHeader("Content-Type", "text/html; charset=utf-8");
+            res.setHeader("Cache-Control", "public, max-age=300");
+            res.status(result.status).send(result.html);
+        } catch (e) {
+            log.error("prerender failed", { path, error: (e as Error).message });
+            // 502 is the signal nginx is configured to fall back on.
+            res.status(502).send("Could not render the page");
+        }
+    };
+
+    /** POST /admin/shop/prerender/refresh - pick up a new storefront build. */
+    refreshShell = async (_req: Request, res: Response) => {
+        prerenderService.clearCache();
+        res.json({ message: "The storefront shell will be fetched again on the next request" });
     };
 
     /** GET /admin/shop/sitemap - what the dashboard shows. */

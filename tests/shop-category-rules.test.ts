@@ -205,3 +205,47 @@ describe("cleanProductName", () => {
         }
     });
 });
+
+/**
+ * A second pass over the live catalogue, after the first one left three
+ * products with no category and a wig under Clothing Accessories. Each case
+ * here is a real product name from the shop.
+ */
+describe("the cases the first pass missed", () => {
+    it("recognises a laptop that never says laptop", () => {
+        expect(ruleFor('Lenovo IdeaPad 11.6"" HD Intel N4020 4GB RAM 32GB eMMC Webcam BT Chrome OS Black')?.name)
+            .toBe("Computers");
+    });
+
+    it("recognises a watch band that says compatible rather than for", () => {
+        expect(ruleFor("JR.DM Beaded Bracelet Women Compatible with Apple Watch 38mm 40mm 41mm")?.name)
+            .toBe("Electronics Accessories");
+    });
+
+    it("recognises a bag", () => {
+        expect(ruleFor("Cowhide tote bag fashionable high-end large capacity ladies bag")?.name)
+            .toBe("Handbags, Wallets & Cases");
+        expect(ruleFor("Meg Shoulder Bag")?.name).toBe("Handbags, Wallets & Cases");
+    });
+
+    it("recognises an earbud case", () => {
+        expect(ruleFor("Funky Airpod Case- Nopal")?.name).toBe("Electronics Accessories");
+        expect(ruleFor("Airpod Pro Case F2- Letter C")?.name).toBe("Electronics Accessories");
+    });
+
+    it("moves a wig out of Clothing Accessories", () => {
+        expect(categoryFor("Adjustable Synthetic Hair Curtain Wig for Women", { id: 25, name: "Clothing Accessories" }))
+            .toEqual({ id: 88, name: "Hairdressing & Cosmetology" });
+    });
+
+    it("still leaves sunglasses and tops where Zendrop put them", () => {
+        for (const name of [
+            "Y2K Trendy UV-Proof Street Style Sunglasses for Women",
+            "Ruffle Sleeve Top -Yellow",
+            "Thick Canvas Multi-Pocket Apron for Outdoor Work",
+            "4 Pack Women Sexy Lace Underwear Lingerie Panties",
+        ]) {
+            expect(categoryFor(name, { id: 25, name: "Clothing Accessories" })).toBeNull();
+        }
+    });
+});

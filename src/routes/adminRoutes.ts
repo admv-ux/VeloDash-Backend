@@ -1795,6 +1795,10 @@ router.post("/shop/basket-recovery/run", adminRole, adminShopController.runBaske
 // waiting 35 minutes for the next pass. A dry run unless ?apply=true.
 router.post("/shop/catalogue/tidy", adminRole, adminShopController.tidyCatalogue);
 
+// Fetches one real product photo the way a shopper would, so a missing nginx
+// block shows up here instead of as 1,439 broken pictures nobody reported.
+router.get("/shop/images", adminRole, adminShopController.imageProxy);
+
 router.get("/shop/sitemap", adminRole, seoController.stats);
 router.get("/shop/feed", adminRole, seoController.feedStats);
 router.post("/shop/feed/rebuild", adminRole, seoController.feedRebuild);

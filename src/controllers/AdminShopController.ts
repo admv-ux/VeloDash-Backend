@@ -13,6 +13,7 @@ import { ShopRepriceService } from "../services/shop/reprice-service";
 import { MerchantApplicationService, MerchantApplicationError } from "../services/shop/merchant-application-service";
 import { MerchantApplicationStatus } from "../models/merchant-application";
 import { catalogueTidyService } from "../services/shop/catalogue-tidy-service";
+import { imageProxyHealthService } from "../services/shop/image-proxy-health";
 import { basketRecoveryService } from "../services/shop/basket-recovery-service";
 import { emailCaptureService, CaptureError } from "../services/shop/email-capture-service";
 import logger from "../utils/logger";
@@ -590,6 +591,21 @@ export class AdminShopController {
         } catch (e) {
             log.error("tidyCatalogue failed", { error: (e as Error).message });
             res.status(500).json({ message: "Could not tidy the catalogue" });
+        }
+    };
+
+    /**
+     * GET /admin/shop/images - is the shop still serving its own photos?
+     *
+     * The nginx block that fetches them lives only on the VPS, so losing it
+     * breaks every product picture at once and nothing else would say so.
+     */
+    imageProxy = async (_req: Request, res: Response) => {
+        try {
+            res.json(await imageProxyHealthService.check());
+        } catch (e) {
+            log.error("imageProxy check failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not check the image proxy" });
         }
     };
 

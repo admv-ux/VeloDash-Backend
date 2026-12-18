@@ -5,6 +5,8 @@ import { callZendropTool, zendropConfigured } from "./zendrop-client";
 import { retailPriceFor } from "../../config/shop-pricing";
 import { loadPricingPolicy } from "./pricing-policy";
 import logger from "../../utils/logger";
+import { categoryFor } from "../../config/shop-category-rules";
+import { cleanProductName } from "../../config/shop-product-name";
 
 const log = logger.child({ service: "CatalogSync" });
 
@@ -116,7 +118,7 @@ export class CatalogSyncService {
                 const existing = await this.productRepo.findOne({ where: { zendropProductId: p.id } });
                 const row = existing || this.productRepo.create({ zendropProductId: p.id });
 
-                row.name = p.name;
+                row.name = cleanProductName(p.name);
                 row.description = p.description ?? null;
                 row.image = p.image ?? null;
                 row.images = (p.images || []).map(img => img.url).filter(Boolean);
@@ -129,6 +131,14 @@ export class CatalogSyncService {
                 row.retailPrice = price.retail;
                 row.categoryId = categoryId;
                 row.categoryName = category?.name ?? null;
+                // Same second opinion the store sync applies, so a product
+                // does not change category depending on which job last wrote
+                // it. See shop-category-rules.
+                const byName = categoryFor(row.name, { id: row.categoryId, name: row.categoryName });
+                if (byName) {
+                    row.categoryId = byName.id;
+                    row.categoryName = byName.name;
+                }
                 row.supplierName = p.supplier?.name ?? null;
                 row.shipsFrom = p.supplier?.country ?? null;
                 row.estimatedDelivery = ship.eta;

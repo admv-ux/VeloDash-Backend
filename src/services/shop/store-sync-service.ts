@@ -5,6 +5,8 @@ import { callZendropTool, zendropConfigured } from "./zendrop-client";
 import { retailPriceFor, PricingPolicy } from "../../config/shop-pricing";
 import { loadPricingPolicy, loadFreightLimits } from "./pricing-policy";
 import { freightProblem, FreightLimits } from "../../config/shop-freight";
+import { categoryFor } from "../../config/shop-category-rules";
+import { cleanProductName } from "../../config/shop-product-name";
 import logger from "../../utils/logger";
 
 const log = logger.child({ service: "StoreSync" });
@@ -255,16 +257,34 @@ export class StoreSyncService {
      */
     private async applyCategory(row: ShopProduct, categories?: { id: number; name: string }[]): Promise<void> {
         const first = (categories || [])[0];
-        if (!first?.id) return;
+        if (first?.id) {
+            row.categoryId = first.id;
+            row.categoryName = first.name || null;
+        }
 
-        row.categoryId = first.id;
-        row.categoryName = first.name || null;
+        // Zendrop leaves `categories` empty on a large minority of products
+        // and files a few by the wrong branch, so the product's own name gets
+        // the second word. See shop-category-rules for what it may and may
+        // not change.
+        const byName = categoryFor(row.name, { id: row.categoryId, name: row.categoryName });
+        if (byName) {
+            log.info("Category taken from the product name", {
+                productId: row.zendropProductId,
+                was: row.categoryName,
+                now: byName.name,
+            });
+            row.categoryId = byName.id;
+            row.categoryName = byName.name;
+        }
 
-        let category = await this.categoryRepo.findOne({ where: { zendropCategoryId: first.id } });
+        if (!row.categoryId) return;
+        const chosen = { id: row.categoryId, name: row.categoryName || `Category ${row.categoryId}` };
+
+        let category = await this.categoryRepo.findOne({ where: { zendropCategoryId: chosen.id } });
         if (!category) {
             category = this.categoryRepo.create({
-                zendropCategoryId: first.id,
-                name: first.name || `Category ${first.id}`,
+                zendropCategoryId: chosen.id,
+                name: chosen.name,
                 parentId: null,
                 productCount: 0,
             });
@@ -348,7 +368,7 @@ export class StoreSyncService {
             retailPrice: 0,
         });
 
-        row.name = cat?.name || entry.product_name;
+        row.name = cleanProductName(cat?.name || entry.product_name);
         row.description = cat?.description ?? null;
         row.image = cat?.image ?? entry.product_image_url ?? null;
         row.images = (cat?.images || []).map((i) => i.url).filter(Boolean);

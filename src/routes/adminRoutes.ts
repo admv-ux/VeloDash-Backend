@@ -1790,6 +1790,11 @@ router.get("/shop/basket-recovery", adminRole, adminShopController.basketRecover
 router.put("/shop/basket-recovery", adminRole, adminShopController.setBasketRecovery);
 router.post("/shop/basket-recovery/run", adminRole, adminShopController.runBasketRecovery);
 
+// Re-reads the catalogue through the same name and category rules the sync
+// applies, so a rule change reaches the 1,400 rows already stored instead of
+// waiting 35 minutes for the next pass. A dry run unless ?apply=true.
+router.post("/shop/catalogue/tidy", adminRole, adminShopController.tidyCatalogue);
+
 router.get("/shop/sitemap", adminRole, seoController.stats);
 router.get("/shop/feed", adminRole, seoController.feedStats);
 router.post("/shop/feed/rebuild", adminRole, seoController.feedRebuild);

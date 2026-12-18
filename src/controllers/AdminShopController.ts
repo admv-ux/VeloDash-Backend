@@ -12,6 +12,7 @@ import { loadPricingPolicy, loadFreightLimits } from "../services/shop/pricing-p
 import { ShopRepriceService } from "../services/shop/reprice-service";
 import { MerchantApplicationService, MerchantApplicationError } from "../services/shop/merchant-application-service";
 import { MerchantApplicationStatus } from "../models/merchant-application";
+import { catalogueTidyService } from "../services/shop/catalogue-tidy-service";
 import { basketRecoveryService } from "../services/shop/basket-recovery-service";
 import { emailCaptureService, CaptureError } from "../services/shop/email-capture-service";
 import logger from "../utils/logger";
@@ -572,6 +573,23 @@ export class AdminShopController {
         } catch (e) {
             log.error("runBasketRecovery failed", { error: (e as Error).message });
             res.status(500).json({ message: "Could not run basket recovery" });
+        }
+    };
+
+    /**
+     * Preview or apply the name and category rules over the stored catalogue.
+     *
+     * Defaults to a dry run: a pass that silently recategorised a thousand
+     * products would be very hard to undo, so applying it has to be asked
+     * for. ?apply=true writes.
+     */
+    tidyCatalogue = async (req: Request, res: Response) => {
+        try {
+            const apply = req.query.apply === "true" || req.body?.apply === true;
+            res.json(await catalogueTidyService.run({ dryRun: !apply }));
+        } catch (e) {
+            log.error("tidyCatalogue failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not tidy the catalogue" });
         }
     };
 

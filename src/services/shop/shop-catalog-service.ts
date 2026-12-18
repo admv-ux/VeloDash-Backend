@@ -1,6 +1,7 @@
 import { AppDataSource } from "../../db/data-source";
 import { ShopProduct, ShopProductVariant } from "../../models/shop-product";
 import { ShopCategory } from "../../models/shop-category";
+import { shopImageUrl, shopImageUrls } from "../../config/shop-image-proxy";
 
 /**
  * Reads the mirrored catalogue. Everything here hits our own Postgres, never
@@ -60,8 +61,10 @@ function toItem(p: ShopProduct, withVariants = false): CatalogItem {
     return {
         id: p.id,
         name: p.name,
-        image: p.image,
-        images: p.images || [],
+        // Served from the shop's own host, so no URL on the storefront names
+        // the supplier. See config/shop-image-proxy.
+        image: shopImageUrl(p.image),
+        images: shopImageUrls(p.images),
         price: Number(p.retailPrice),
         currency: "USD",
         categoryId: p.categoryId,
@@ -85,7 +88,7 @@ function toVariants(variants: ShopProductVariant[] | null): CatalogVariantItem[]
             id: v.storeVariantId,
             title: v.title,
             price: Number(v.retail),
-            image: v.image,
+            image: shopImageUrl(v.image),
             inStock: v.inStock !== false,
         }))
         .sort((a, b) => a.price - b.price);

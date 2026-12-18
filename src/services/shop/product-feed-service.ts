@@ -1,6 +1,7 @@
 import { AppDataSource } from "../../db/data-source";
 import { ShopProduct } from "../../models/shop-product";
 import { xmlEscape, productPath } from "./sitemap-service";
+import { shopImageUrl } from "../../config/shop-image-proxy";
 import { createServiceLogger } from "../../utils/logger";
 
 const log = createServiceLogger("ProductFeedService");
@@ -110,9 +111,12 @@ export function toFeedItem(p: ShopProduct, baseUrl: string): FeedItem | null {
         title,
         description,
         link: `${baseUrl}${productPath(p.id, p.name)}`,
-        imageLink: image,
+        // Google is sent the shop's own URL for the picture, the same one the
+        // product page shows, so the feed does not name the supplier either.
+        imageLink: shopImageUrl(image) || image,
         additionalImages: (Array.isArray(p.images) ? p.images : [])
             .filter((u) => typeof u === "string" && /^https?:\/\//i.test(u) && u !== image)
+            .map((u) => shopImageUrl(u) || u)
             .slice(0, 10),
         price,
         salePrice: null,

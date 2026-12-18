@@ -57,7 +57,7 @@ export const CATEGORY_RULES: CategoryRule[] = [
         // The case clause is written as "a phone word, then the word case"
         // because supplier titles list every model first: "For iPhone 7 8 11
         // 12 13 14 Plus XR XS Case".
-        test: /\b(charger|charging station|ac adapter|power adapter|power cord|watch bands?|watch strap|apple watch|fitbit|screen protector|phone (mount|holder|stand)|airpods? ?(pro )?case|earbuds? case)\b|\b(iphone|samsung|galaxy|pixel|phone)\b[^.]{0,60}\bcases?\b/i,
+        test: /\b(charger|charging station|ac adapter|power adapter|power cord|watch bands?|watch strap|apple watch|fitbit|screen protector|phone (mount|holder|stand)|earbuds? case)\b|\bairpods?\b|\b(iphone|samsung|galaxy|pixel|phone)\b[^.]{0,60}\bcases?\b/i,
     },
     // Lighting, which is where an LED strip belongs and not Clothing.
     {

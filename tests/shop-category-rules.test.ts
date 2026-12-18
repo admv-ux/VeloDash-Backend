@@ -228,9 +228,17 @@ describe("the cases the first pass missed", () => {
         expect(ruleFor("Meg Shoulder Bag")?.name).toBe("Handbags, Wallets & Cases");
     });
 
-    it("recognises an earbud case", () => {
-        expect(ruleFor("Funky Airpod Case- Nopal")?.name).toBe("Electronics Accessories");
-        expect(ruleFor("Airpod Pro Case F2- Letter C")?.name).toBe("Electronics Accessories");
+    it("recognises an earbud case however the supplier punctuated it", () => {
+        for (const name of [
+            "Funky Airpod Case- Nopal",
+            "Airpod Pro Case F2- Letter C",
+            // No space before the number, so there is no word boundary after
+            // "Case" for a pattern to anchor on.
+            "Airpod Case2- Letter E",
+            "AirPods Pro Silicone Cover",
+        ]) {
+            expect(ruleFor(name)?.name).toBe("Electronics Accessories");
+        }
     });
 
     it("moves a wig out of Clothing Accessories", () => {

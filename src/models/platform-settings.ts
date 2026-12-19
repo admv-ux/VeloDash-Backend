@@ -197,6 +197,21 @@ export class PlatformSettings {
     })
     shopAllowedCountries: string;
 
+    /**
+     * Where a merchant may list goods of their own.
+     *
+     * Everywhere else the marketplace is stocked by us: shipped from our own
+     * supply, or bought from a chain by the concierge desk. A shop listing its
+     * own goods there would put items on the shelf that nothing can collect.
+     * Those countries get Apply to Sell on the customer side instead.
+     */
+    @Column({
+        type: "varchar",
+        length: 500,
+        default: "GH,NG,KE,ZA,TZ,UG,BJ,BF,CM,CI,GA,GN,GW,LR,ML,NE,SN,SL,TG",
+    })
+    merchantCountries: string;
+
     @Column({ type: "integer", default: 10 })
     leaderboardLimit: number;
 

@@ -15,6 +15,7 @@ import { rewriteToPublicAssetUrl } from "./upload-service";
 import { productViewsTotal } from "../utils/metrics";
 import { In, Not } from "typeorm";
 import { Order, OrderStatus } from "../models/order";
+import { merchantAccessService } from "./merchant-access-service";
 
 const log = createServiceLogger("ProductService");
 
@@ -236,6 +237,14 @@ export class ProductService {
         input: CreateProductInput,
         opts: { allowAnyCategory?: boolean } = {},
     ): Promise<Product> {
+        // Outside the markets where merchants sell, the shelf is stocked by us
+        // alone. Checked before anything is written, and here rather than in a
+        // controller so the admin path (which passes allowAnyCategory) is the
+        // only way round it.
+        if (!opts.allowAnyCategory) {
+            await merchantAccessService.assertCanSell(merchantId);
+        }
+
         const product = await AppDataSource.transaction(async (manager) => {
             const productRepo = manager.getRepository(Product);
             const custRepo = manager.getRepository(ProductCustomization);

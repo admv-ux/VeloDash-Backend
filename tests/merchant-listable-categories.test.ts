@@ -1,5 +1,6 @@
 import { AppDataSource } from "../src/db/data-source";
 import { ProductService, MERCHANT_LISTABLE_CATEGORIES } from "../src/services/product-service";
+import { merchantAccessService } from "../src/services/merchant-access-service";
 
 /**
  * Velo accepts food, grocery and pharmacy listings and nothing else.
@@ -44,11 +45,25 @@ function harness(existingCategory: Row) {
     const original = (AppDataSource as any).transaction;
     (AppDataSource as any).transaction = async (fn: any) => fn(manager);
 
+    // Where selling is open is a separate rule with its own tests. Here the
+    // merchant is in a market that sells, so the category gate is what the
+    // test is actually reading.
+    const originalCanSell = merchantAccessService.canUserSell;
+    (merchantAccessService as any).canUserSell = async () => true;
+
     const svc = Object.create(ProductService.prototype) as any;
     svc.getProductById = async () => ({ id: "p1" });
     svc.incrementProductCount = async () => undefined;
 
-    return { svc, saved, created, restore: () => { (AppDataSource as any).transaction = original; } };
+    return {
+        svc,
+        saved,
+        created,
+        restore: () => {
+            (AppDataSource as any).transaction = original;
+            (merchantAccessService as any).canUserSell = originalCanSell;
+        },
+    };
 }
 
 const input = (category: string) => ({
@@ -167,5 +182,33 @@ describe("what a merchant is allowed to list", () => {
             "food", "fresh produce", "frozen", "grocery", "medical supplies",
             "pharmacy", "supplements",
         ]);
+    });
+});
+
+/**
+ * The country gate sits in front of the category gate, and has to hold at the
+ * service for the same reason: the app screen is only the door.
+ */
+describe("where a merchant is allowed to list", () => {
+    it("refuses a listing from a market we stock ourselves", async () => {
+        const h = harness({ slug: "food", type: "marketplace", isActive: true });
+        (merchantAccessService as any).canUserSell = async () => false;
+        try {
+            await expect(h.svc.createProduct("m1", input("food"))).rejects.toThrow(/Apply to sell/i);
+            expect(h.saved).toHaveLength(0);
+        } finally {
+            h.restore();
+        }
+    });
+
+    it("lets the admin dashboard list anywhere, because that is the admin's call", async () => {
+        const h = harness({ slug: "electronics", type: "marketplace", isActive: true });
+        (merchantAccessService as any).canUserSell = async () => false;
+        try {
+            await h.svc.createProduct("m1", input("electronics"), { allowAnyCategory: true });
+            expect(h.saved.length).toBeGreaterThan(0);
+        } finally {
+            h.restore();
+        }
     });
 });

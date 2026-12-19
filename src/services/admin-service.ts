@@ -1972,6 +1972,8 @@ export class AdminService {
             globalSurgeMultiplier: number;
             ridesEnabled: boolean;
             deliveryEnabled: boolean;
+            /** Where merchants list their own goods. Elsewhere they apply. */
+            merchantCountries: string;
             conciergeContactEmail: string;
             conciergeContactPhone: string | null;
             identityVerificationEnabled: boolean;

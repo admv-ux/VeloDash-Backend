@@ -5,6 +5,7 @@ import { apiKeyMiddleware } from "../middleware/api-key-middleware";
 import { requireAuth, requireRole } from "../middleware/role-middleware";
 import { AppDataSource } from "../db/data-source";
 import { PlatformSettings } from "../models/platform-settings";
+import { merchantAccessService } from "../services/merchant-access-service";
 
 const router = Router();
 const authController = new AuthController();
@@ -268,6 +269,10 @@ router.get("/platform-config/:country", async (req, res) => {
         const country = req.params.country.toUpperCase();
         const repo = AppDataSource.getRepository(PlatformSettings);
         const settings = await repo.findOne({ where: { country } });
+        // Whether a merchant here lists their own goods or applies to. Read
+        // from the global row, not this country's, so a country with no row of
+        // its own still gets a true answer.
+        const sellingEnabled = await merchantAccessService.canSellFrom(country);
 
         if (!settings) {
             return res.status(200).json({
@@ -276,6 +281,7 @@ router.get("/platform-config/:country", async (req, res) => {
                 deliveryEnabled: false,
                 isActive: false,
                 currency: "USD",
+                sellingEnabled,
             });
         }
 
@@ -285,6 +291,7 @@ router.get("/platform-config/:country", async (req, res) => {
             ridesEnabled: settings.ridesEnabled ?? true,
             deliveryEnabled: settings.deliveryEnabled ?? true,
             isActive: settings.isActive,
+            sellingEnabled,
         });
     } catch {
         return res.status(500).json({ message: "Failed to fetch platform config" });

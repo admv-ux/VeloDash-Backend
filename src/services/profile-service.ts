@@ -14,6 +14,7 @@ import { UserProfile } from "../models/user-profile";
 import { rewriteToPublicAssetUrl } from "./upload-service";
 import { NotificationService } from "./notification-service";
 import { NotificationType } from "../models/notification";
+import { merchantAccessService } from "./merchant-access-service";
 
 const log = createServiceLogger("ProfileService");
 
@@ -204,6 +205,18 @@ export class ProfileService {
     }
 
     async setupMerchantProfile(userId: string, data: MerchantSetupPayload) {
+        // The merchant side of the app is closed outside the markets where
+        // merchants stock the shelf themselves. Refused here as well as hidden
+        // in the app, because a hidden screen is not a closed door.
+        const country = data.country_code || (
+            await AppDataSource.getRepository(User).findOne({ where: { id: userId } })
+        )?.country;
+        if (!(await merchantAccessService.canSellFrom(country))) {
+            throw new Error(
+                "Selling is not open in your country yet. Apply to sell and we will come back to you.",
+            );
+        }
+
         const queryRunner = AppDataSource.createQueryRunner();
         await queryRunner.connect();
         await queryRunner.startTransaction();

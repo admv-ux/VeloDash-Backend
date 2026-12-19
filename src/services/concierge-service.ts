@@ -4,6 +4,7 @@ import { Order, OrderStatus, PickupHandoffType } from "../models/order";
 import { MerchantProfile, FulfillmentType } from "../models/merchant-profile";
 import {
     TIER_LEAD_MINUTES,
+    TIER_CLOSING_BUFFER_MINUTES,
     ConciergeTier,
     PickupSupport,
     chainBySlug,
@@ -16,8 +17,13 @@ import { Role, RoleType } from "../models/role";
 import { UserRole, RoleStatus } from "../models/user-role";
 import { v4 as uuidv4 } from "uuid";
 import { OrderStatusHistory } from "../models/order-status-history";
+import { MerchantOperatingHours } from "../models/merchant-operating-hours";
 import { PlatformSettings } from "../models/platform-settings";
 import { createServiceLogger } from "../utils/logger";
+import { WalletService } from "./wallet-service";
+import { NotificationService } from "./notification-service";
+import { NotificationType } from "../models/notification";
+import { formatCurrency } from "../utils/currency";
 
 const log = createServiceLogger("ConciergeService");
 
@@ -118,6 +124,12 @@ export function buildDeliveryWindows(
     now: Date,
     prepMinutes: number = DEFAULT_PREP_MINUTES,
     timeZone?: string,
+    /**
+     * When the shop shuts today, and how long before that we stop offering
+     * slots. A window that opens ten minutes before closing is a window the
+     * store cannot pack, and we would have taken the money for it.
+     */
+    closing?: { closeAt: Date | null; bufferMinutes: number } | null,
 ): DeliveryWindow[] {
     // Never offer a window that opens before we could realistically have the
     // goods in a driver's hands.
@@ -132,13 +144,57 @@ export function buildDeliveryWindows(
         start.setTime(start.getTime() + SLOT_STEP_MINUTES * 60_000);
     }
 
+    const cutoff =
+        closing?.closeAt instanceof Date && !Number.isNaN(closing.closeAt.getTime())
+            ? addMinutes(closing.closeAt, -Math.max(closing.bufferMinutes, 0))
+            : null;
+
     const windows: DeliveryWindow[] = [];
     for (let i = 0; i < SLOTS_OFFERED; i++) {
         const s = addMinutes(start, i * SLOT_STEP_MINUTES);
         const e = addMinutes(s, WINDOW_LENGTH_MINUTES);
+        // Past the cutoff there is nothing to offer today, and later slots are
+        // later still, so stop rather than skip.
+        if (cutoff && s > cutoff) break;
         windows.push({ start: s, end: e, label: formatWindow(s, e, timeZone) });
     }
     return windows;
+}
+
+/**
+ * When this store shuts on the day a window would open.
+ *
+ * Exported and pure for the same reason as the window arithmetic: a wrong
+ * answer here sells a slot the store cannot pack, and that is only visible
+ * once somebody has paid.
+ *
+ * Returns null when we have no hours on file, which means "do not restrict".
+ * Guessing a closing time would be worse than not having one: it would hide
+ * perfectly good slots on every store nobody has filled hours in for.
+ */
+export function closingTimeFor(
+    hours: Array<{ dayOfWeek: number; openTime: string; closeTime: string; isClosed: boolean }>,
+    on: Date,
+): Date | null {
+    const today = hours.find((h) => h.dayOfWeek === on.getDay());
+    if (!today) return null;
+    // Shut all day: nothing opens, so the cutoff is now.
+    if (today.isClosed) return on;
+
+    const [h, m] = (today.closeTime || "").split(":").map(Number);
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+
+    const closeAt = new Date(on);
+    closeAt.setHours(h, m, 0, 0);
+    // A close time earlier in the day than the open time means it runs past
+    // midnight, e.g. open 11:00, close 02:00.
+    const [oh, om] = (today.openTime || "").split(":").map(Number);
+    if (Number.isFinite(oh) && Number.isFinite(om)) {
+        const openAt = new Date(on);
+        openAt.setHours(oh, om, 0, 0);
+        if (closeAt <= openAt) closeAt.setDate(closeAt.getDate() + 1);
+    }
+    return closeAt;
 }
 
 /**
@@ -220,6 +276,9 @@ export class ConciergeService {
     private userRepo = AppDataSource.getRepository(User);
     private roleRepo = AppDataSource.getRepository(Role);
     private userRoleRepo = AppDataSource.getRepository(UserRole);
+    private hoursRepo = AppDataSource.getRepository(MerchantOperatingHours);
+    private walletService = new WalletService();
+    private notifications = new NotificationService();
 
     /** Is this store one we buy from rather than one that sells through us? */
     async isConciergeStore(merchantUserId: string): Promise<boolean> {
@@ -361,7 +420,98 @@ export class ConciergeService {
     /** The windows to show at checkout for this store. */
     async windowsForStore(merchantUserId: string, now: Date = new Date()): Promise<DeliveryWindow[]> {
         const profile = await this.getStoreProfile(merchantUserId);
-        return buildDeliveryWindows(now, leadMinutesFor(profile), profile?.timezone);
+
+        // Paused by us, for a holiday or a zip we have nobody in this week.
+        // No windows at all, rather than windows nobody can serve.
+        if (profile?.conciergePausedUntil && new Date(profile.conciergePausedUntil) > now) {
+            return [];
+        }
+
+        const hours = await this.hoursRepo.find({ where: { merchantId: merchantUserId } });
+        const closeAt = closingTimeFor(hours, now);
+        const tier = profile?.conciergeTier ?? null;
+        const bufferMinutes = tier
+            ? TIER_CLOSING_BUFFER_MINUTES[tier]
+            : TIER_CLOSING_BUFFER_MINUTES[ConciergeTier.GROCERY_RETAIL];
+
+        return buildDeliveryWindows(now, leadMinutesFor(profile), profile?.timezone, {
+            closeAt,
+            bufferMinutes,
+        });
+    }
+
+    /**
+     * May this window still be booked at this store?
+     *
+     * Checked at checkout rather than trusted from the browser. Three ways a
+     * slot that was on screen a minute ago is no longer real: the store has
+     * been paused, the slot has drifted inside the lead time, or it now opens
+     * too close to closing for the store to pack it. Throws with the reason,
+     * because the customer has to be told which.
+     */
+    async assertWindowBookable(
+        merchantUserId: string,
+        start: Date,
+        end: Date,
+        now: Date = new Date(),
+    ): Promise<void> {
+        const profile = await this.getStoreProfile(merchantUserId);
+
+        if (profile?.conciergePausedUntil && new Date(profile.conciergePausedUntil) > now) {
+            throw new Error(
+                profile.conciergePauseReason
+                    ? `This store is not taking orders: ${profile.conciergePauseReason}`
+                    : "This store is not taking orders at the moment.",
+            );
+        }
+
+        if (!isWindowAcceptable(start, end, now, leadMinutesFor(profile))) {
+            throw new Error("That delivery window is no longer available. Please pick another.");
+        }
+
+        const hours = await this.hoursRepo.find({ where: { merchantId: merchantUserId } });
+        const closeAt = closingTimeFor(hours, start);
+        if (closeAt) {
+            const tier = profile?.conciergeTier ?? ConciergeTier.GROCERY_RETAIL;
+            const cutoff = addMinutes(closeAt, -TIER_CLOSING_BUFFER_MINUTES[tier]);
+            if (start > cutoff) {
+                throw new Error(
+                    "The store closes too soon to pack that window. Please pick an earlier one.",
+                );
+            }
+        }
+    }
+
+    /**
+     * Pause or resume a branch.
+     *
+     * Ours rather than the merchant's switch: a public holiday, a chain that
+     * has stopped taking pickup orders, or a zip we have no drivers in this
+     * week. Passing no date resumes it.
+     */
+    async setPause(
+        merchantUserId: string,
+        until: Date | null,
+        reason: string | null,
+    ): Promise<MerchantProfile> {
+        const profile = await this.merchantProfileRepo.findOne({
+            where: { userId: merchantUserId },
+        });
+        if (!profile) throw new Error("Store not found");
+        if (profile.fulfillmentType !== FulfillmentType.CONCIERGE_PICKUP) {
+            throw new Error("That store is not a concierge storefront");
+        }
+        if (until && Number.isNaN(until.getTime())) {
+            throw new Error("A valid pause date is required");
+        }
+
+        profile.conciergePausedUntil = until;
+        profile.conciergePauseReason = until ? reason?.trim() || null : null;
+        const saved = await this.merchantProfileRepo.save(profile);
+        log.info(until ? "Concierge store paused" : "Concierge store resumed", {
+            merchantId: merchantUserId, until, reason: profile.conciergePauseReason,
+        });
+        return saved;
     }
 
     /**
@@ -639,6 +789,10 @@ export class ConciergeService {
             handoffType?: PickupHandoffType | null;
             storeZipCode?: string | null;
             storeAddress?: string | null;
+            /** What the till actually charged us, if it is known yet. */
+            storeTotalPaid?: number | null;
+            /** Estimated ready time the store gave, ISO-8601. */
+            estimatedReadyAt?: string | null;
         },
         adminId: string | null,
     ): Promise<Order> {
@@ -671,6 +825,23 @@ export class ConciergeService {
         }
         if (details.storeZipCode) order.storeZipCode = details.storeZipCode.trim();
         if (details.storeAddress) order.storeAddress = details.storeAddress.trim();
+        // What the till charged us. Recorded per order rather than only in a
+        // monthly total, because this is the number that says whether the
+        // markup on a scraped shelf price is actually holding.
+        if (details.storeTotalPaid !== undefined && details.storeTotalPaid !== null) {
+            const paid = Number(details.storeTotalPaid);
+            if (!Number.isFinite(paid) || paid < 0) {
+                throw new Error("The store total has to be a number");
+            }
+            order.conciergeStoreTotalPaid = Math.round(paid * 100) / 100;
+        }
+        if (details.estimatedReadyAt) {
+            const readyAt = new Date(details.estimatedReadyAt);
+            if (Number.isNaN(readyAt.getTime())) {
+                throw new Error("The estimated ready time is not a valid date");
+            }
+            order.conciergeEstimatedReadyAt = readyAt;
+        }
         order.conciergeOrderedAt = new Date();
         order.status = OrderStatus.ORDERED_AWAITING_PREP;
 
@@ -680,6 +851,82 @@ export class ConciergeService {
             orderId, confirmation: order.conciergeConfirmationCode,
         });
         return saved;
+    }
+
+    /**
+     * Refund part of an order without cancelling it.
+     *
+     * The store had two of the five things, the customer said refund rather
+     * than substitute, and they are owed the difference. The order carries on
+     * to a driver, which is why this cannot be the full refund path: that one
+     * sets the status and stops everything.
+     *
+     * Credited to the wallet rather than reversed on the card, same as every
+     * other refund here, because the card charge has already settled and a
+     * partial reversal is not something the gateway offers us.
+     */
+    async refundPart(
+        orderId: string,
+        amount: number,
+        reason: string,
+        adminId: string | null,
+    ): Promise<{ order: Order; refundedSoFar: number }> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order) throw new Error("Order not found");
+        if (!order.storeZipCode) throw new Error("Order is not a concierge pickup");
+
+        const value = Math.round(Number(amount) * 100) / 100;
+        if (!Number.isFinite(value) || value <= 0) {
+            throw new Error("A refund amount is required");
+        }
+
+        const alreadyRefunded = Number(order.partialRefundTotal || 0);
+        const total = Number(order.totalAmount);
+        if (alreadyRefunded + value > total) {
+            throw new Error(
+                `That is more than the order is worth. ${(total - alreadyRefunded).toFixed(2)} left to refund.`,
+            );
+        }
+        if (!reason?.trim()) {
+            throw new Error("Say what is being refunded");
+        }
+
+        order.partialRefundTotal = Math.round((alreadyRefunded + value) * 100) / 100;
+        const saved = await this.orderRepo.save(order);
+
+        await this.walletService.credit(
+            order.customerId,
+            value,
+            `Refund: Order #${order.orderNumber}`,
+            {
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                type: "partial_refund",
+                refundedBy: adminId,
+                reason: reason.trim(),
+            },
+        );
+
+        await this.record(
+            saved,
+            saved.status,
+            saved.status,
+            adminId,
+            `Partial refund ${value.toFixed(2)}: ${reason.trim()}`,
+        );
+
+        await this.notifications.notify(
+            order.customerId,
+            NotificationType.ORDER_CANCELLED,
+            "Part of your order was refunded",
+            `${formatCurrency(value, order.currency)} has gone back to your wallet for order #${order.orderNumber}. ${reason.trim()}`,
+            { orderId, orderNumber: order.orderNumber, amount: value },
+        );
+
+        log.info("Concierge partial refund", {
+            orderId, amount: value, refundedSoFar: order.partialRefundTotal,
+        });
+        return { order: saved, refundedSoFar: Number(order.partialRefundTotal) };
     }
 
     /**

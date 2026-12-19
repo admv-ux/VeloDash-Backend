@@ -193,6 +193,20 @@ export class MerchantProfile {
     @Column({ type: "int", nullable: true })
     conciergePrepMinutes: number | null;
 
+    /**
+     * Stop offering windows at this branch until this moment passes.
+     *
+     * For a public holiday, a store that has stopped taking pickup orders, or a
+     * zip we have no drivers in this week. Separate from isOpen because that
+     * is the merchant's own switch and this one is ours.
+     */
+    @Column({ type: "timestamptz", nullable: true })
+    conciergePausedUntil: Date | null;
+
+    /** Why it is paused, shown to whoever finds it paused next week. */
+    @Column({ type: "varchar", length: 200, nullable: true })
+    conciergePauseReason: string | null;
+
     @CreateDateColumn()
     createdAt: Date;
 

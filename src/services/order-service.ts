@@ -1,6 +1,6 @@
 import { FindOptionsWhere } from "typeorm";
 import { AppDataSource } from "../db/data-source";
-import { Order, OrderStatus, OrderPaymentMethod, OrderPaymentStatus, DeliveryType, OrderCancelledBy } from "../models/order";
+import { Order, OrderStatus, OrderPaymentMethod, OrderPaymentStatus, DeliveryType, OrderCancelledBy, SubstitutionPreference } from "../models/order";
 import { OrderStatusHistory } from "../models/order-status-history";
 import { Cart } from "../models/cart";
 import { CartItem } from "../models/cart-item";
@@ -22,7 +22,7 @@ import { NotificationType } from "../models/notification";
 import { PaymentRecordStatus } from "../models/payment";
 import { redis } from "../utils/redis";
 import { createServiceLogger } from "../utils/logger";
-import { conciergeService, isWindowAcceptable, leadMinutesFor } from "./concierge-service";
+import { conciergeService } from "./concierge-service";
 import { orderEventsTotal, cartEventsTotal } from "../utils/metrics";
 import { formatCurrency, currencyForCountry, processingFeeFor } from "../utils/currency";
 import { isAfricanCountry } from "./payment/payment-provider-registry";
@@ -83,6 +83,13 @@ export interface CheckoutInput {
      */
     deliveryWindowStart?: string;
     deliveryWindowEnd?: string;
+
+    /**
+     * What to do about anything the store turns out not to have. Concierge
+     * only: an ordinary merchant picks from their own stock.
+     */
+    substitutionPreference?: SubstitutionPreference;
+    substitutionNote?: string;
 }
 
 export interface CheckoutResult {
@@ -144,8 +151,21 @@ export class OrderService {
         // 3. Calculate subtotal from cart items
         const subtotal = cart.items.reduce((sum, item) => sum + Number(item.itemTotal), 0);
 
-        // 4. Check minimum order value
-        const mov = settings ? Number(settings.minimumOrderValue) : 0;
+        // 4. Check minimum order value.
+        //
+        // A concierge store has its own, higher, floor. We buy that basket on
+        // our own card and send a driver across a city for it, so a small one
+        // costs more to serve than it earns.
+        const storeForMov = await this.merchantRepo.findOne({
+            where: { userId: cart.merchantId },
+        });
+        const isConciergeStore =
+            storeForMov?.fulfillmentType === FulfillmentType.CONCIERGE_PICKUP;
+        const mov = isConciergeStore
+            ? Number(settings?.conciergeMinimumOrder ?? 30)
+            : settings
+                ? Number(settings.minimumOrderValue)
+                : 0;
         if (subtotal < mov) {
             throw new Error(
                 JSON.stringify({
@@ -421,16 +441,24 @@ export class OrderService {
                 deliveryWindowEnd = new Date(input.deliveryWindowEnd);
 
                 // Re-checked here rather than trusted from the browser: the
-                // list of slots the customer was shown may be minutes old,
-                // and a slot that has since passed must not be bookable.
-                const ok = isWindowAcceptable(
+                // list of slots the customer was shown may be minutes old, and
+                // a slot that has since passed, or that the store now closes
+                // too soon to pack, must not be bookable. Throws with the
+                // reason so the customer is told which of the three it is.
+                await conciergeService.assertWindowBookable(
+                    cart.merchantId,
                     deliveryWindowStart,
                     deliveryWindowEnd,
-                    new Date(),
-                    leadMinutesFor(storeProfile),
                 );
-                if (!ok) {
-                    throw new Error("That delivery window is no longer available. Please pick another.");
+
+                // Asked at checkout because our buyer is on a website with no
+                // way to reach the customer when a shelf turns out to be
+                // empty, and guessing is how somebody gets the wrong thing.
+                if (
+                    input.substitutionPreference &&
+                    !Object.values(SubstitutionPreference).includes(input.substitutionPreference)
+                ) {
+                    throw new Error("Choose whether to substitute or refund an out of stock item");
                 }
             }
 
@@ -502,6 +530,13 @@ export class OrderService {
                 storeAddress: isConcierge
                     ? (storeProfile?.storePickupAddress ?? storeProfile?.address ?? null)
                     : null,
+                // Default to substituting, which is what most people want and
+                // what the checkout preselects, but only where the question
+                // applies at all.
+                substitutionPreference: isConcierge
+                    ? (input.substitutionPreference ?? SubstitutionPreference.SUBSTITUTE)
+                    : null,
+                substitutionNote: isConcierge ? (input.substitutionNote?.trim() || null) : null,
             });
 
             const savedOrder = await this.orderRepo.save(order);

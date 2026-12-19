@@ -1930,6 +1930,8 @@ export class AdminService {
             serviceFeeMaxCap: number;
             smallOrderFee: number;
             smallOrderThreshold: number;
+            /** The higher floor that applies at a concierge store. */
+            conciergeMinimumOrder: number;
             defaultPickupFeeRate: number;
             deliveryBaseFee: number;
             deliveryPerKmFee: number;

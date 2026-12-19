@@ -146,6 +146,8 @@ export class MarketplaceOrderController {
                 // decides whether it needs them and validates the slot.
                 deliveryWindowStart: req.body.deliveryWindowStart,
                 deliveryWindowEnd: req.body.deliveryWindowEnd,
+                substitutionPreference: req.body.substitutionPreference,
+                substitutionNote: req.body.substitutionNote,
             };
 
             const result = await this.orderService.checkout(userId, input);

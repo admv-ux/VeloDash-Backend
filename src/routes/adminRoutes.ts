@@ -1766,7 +1766,11 @@ router.put("/concierge/contact", adminRole, conciergeController.setContact);
 router.get("/concierge/chains", adminRole, conciergeController.chains);
 // Nobody took the job. Widen the search and raise the pay rather than refund.
 router.post("/concierge/orders/:id/boost", adminRole, conciergeController.boostDispatch);
+// The store was out of something and the customer asked for a refund, not a swap.
+router.post("/concierge/orders/:id/refund-part", adminRole, conciergeController.refundPart);
 router.post("/concierge/stores", adminRole, conciergeController.provisionStore);
+// Holidays, a chain that stopped doing pickup, a zip with no drivers this week.
+router.post("/concierge/stores/:id/pause", adminRole, conciergeController.setPause);
 router.post("/concierge/import", adminRole, conciergeController.importCatalogue);
 
 // Standing Apify feeds, so a shelf does not go stale between hand imports.

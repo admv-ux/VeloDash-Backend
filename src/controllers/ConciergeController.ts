@@ -44,6 +44,12 @@ function card(o: any) {
         conciergePickupInstructions: o.conciergePickupInstructions,
         conciergeHandoffType: o.conciergeHandoffType,
         conciergeOrderedAt: o.conciergeOrderedAt,
+        conciergeEstimatedReadyAt: o.conciergeEstimatedReadyAt,
+        conciergeStoreTotalPaid:
+            o.conciergeStoreTotalPaid === null ? null : Number(o.conciergeStoreTotalPaid),
+        partialRefundTotal: Number(o.partialRefundTotal || 0),
+        substitutionPreference: o.substitutionPreference,
+        substitutionNote: o.substitutionNote,
         conciergeUnclaimedAlertAt: o.conciergeUnclaimedAlertAt,
         conciergeDispatchBoostedAt: o.conciergeDispatchBoostedAt,
         conciergeDispatchBoost: Number(o.conciergeDispatchBoost || 0),
@@ -88,6 +94,73 @@ export class ConciergeController {
             });
         } catch (error) {
             log.error("Error loading concierge queue", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /**
+     * Stop a branch taking orders, or let it start again.
+     *
+     * For a public holiday, a chain that has stopped doing pickup, or a zip
+     * we have nobody in this week. Paused, the store offers no windows at
+     * all, which is the only honest thing to show.
+     */
+    setPause = async (req: AuthRequest, res: Response) => {
+        try {
+            const raw = req.body.until;
+            const until = raw ? new Date(raw) : null;
+            if (raw && Number.isNaN(until!.getTime())) {
+                return res.status(400).json({ message: "A valid pause date is required" });
+            }
+            const profile = await conciergeService.setPause(
+                req.params.id,
+                until,
+                typeof req.body.reason === "string" ? req.body.reason : null,
+            );
+            return res.json({
+                message: until ? "Store paused" : "Store taking orders again",
+                pausedUntil: profile.conciergePausedUntil,
+                pauseReason: profile.conciergePauseReason,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (message.includes("not found") || message.includes("not a concierge") || message.includes("required")) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error pausing a concierge store", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /**
+     * The store was out of something and the customer wanted a refund rather
+     * than a substitute. Gives back part of the money and leaves the rest of
+     * the order running.
+     */
+    refundPart = async (req: AuthRequest, res: Response) => {
+        try {
+            const result = await conciergeService.refundPart(
+                req.params.id,
+                Number(req.body.amount),
+                typeof req.body.reason === "string" ? req.body.reason : "",
+                req.user?.id ?? null,
+            );
+            return res.json({
+                message: "Refunded to the customer's wallet",
+                refundedSoFar: result.refundedSoFar,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("not found") ||
+                message.includes("required") ||
+                message.includes("more than the order") ||
+                message.includes("Say what") ||
+                message.includes("not a concierge")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error refunding part of a concierge order", { error: message });
             return res.status(500).json({ message: "Internal server error" });
         }
     };
@@ -156,6 +229,8 @@ export class ConciergeController {
                     handoffType: req.body.handoffType,
                     storeZipCode: req.body.storeZipCode,
                     storeAddress: req.body.storeAddress,
+                    storeTotalPaid: req.body.storeTotalPaid,
+                    estimatedReadyAt: req.body.estimatedReadyAt,
                 },
                 req.user?.id ?? null,
             );

@@ -1,6 +1,7 @@
 import {
     buildDeliveryWindows,
     isWindowAcceptable,
+    closingTimeFor,
     WINDOW_LENGTH_MINUTES,
     DEFAULT_PREP_MINUTES,
 } from "../src/services/concierge-service";
@@ -197,5 +198,69 @@ describe("concierge contact", () => {
         const second = makeService({ conciergeContactEmail: "a@b.com", conciergeContactPhone: "+1555" });
         await second.svc.setContact({ email: "c@d.com" });
         expect(second.saved[0].conciergeContactPhone).toBe("+1555");
+    });
+});
+
+/**
+ * A window that opens ten minutes before the shop shuts is a window the shop
+ * cannot pack, and by the time anyone notices the customer has paid for it.
+ */
+describe("the store's closing time", () => {
+    // 11 December 2026 is a Friday, day 5.
+    const friday = (h: number, m = 0) => new Date(2026, 11, 11, h, m, 0, 0);
+    const hours = (close: string, open = "08:00", day = 5, isClosed = false) => [
+        { dayOfWeek: day, openTime: open, closeTime: close, isClosed },
+    ];
+
+    it("reads the closing time for the right day", () => {
+        const closeAt = closingTimeFor(hours("22:00"), friday(9));
+        expect(closeAt?.getHours()).toBe(22);
+        expect(closeAt?.getDate()).toBe(11);
+    });
+
+    it("carries a close past midnight into the next day", () => {
+        // Open 11:00, close 02:00 is a late-night branch, not a shop that
+        // shut nine hours before it opened.
+        const closeAt = closingTimeFor(hours("02:00", "11:00"), friday(15));
+        expect(closeAt?.getDate()).toBe(12);
+        expect(closeAt?.getHours()).toBe(2);
+    });
+
+    it("says nothing when no hours are on file", () => {
+        // Guessing would hide good slots at every store nobody filled in.
+        expect(closingTimeFor([], friday(9))).toBeNull();
+        expect(closingTimeFor(hours("22:00", "08:00", 3), friday(9))).toBeNull();
+    });
+
+    it("treats a day marked closed as shut from now", () => {
+        const closeAt = closingTimeFor(hours("22:00", "08:00", 5, true), friday(9));
+        expect(closeAt?.getTime()).toBe(friday(9).getTime());
+    });
+
+    it("drops windows that open inside the buffer before closing", () => {
+        // Closes at 22:00 with an hour's buffer, so nothing may open after
+        // 21:00. At 19:00 with no lead time the slots are 19, 20, 21, 22, and
+        // the last of them has to go.
+        const windows = buildDeliveryWindows(friday(19), 0, undefined, {
+            closeAt: friday(22),
+            bufferMinutes: 60,
+        });
+        expect(windows.length).toBe(3);
+        expect(windows[windows.length - 1].start.getHours()).toBe(21);
+    });
+
+    it("offers nothing when the shop is about to shut", () => {
+        expect(
+            buildDeliveryWindows(friday(21, 30), 0, undefined, {
+                closeAt: friday(22),
+                bufferMinutes: 60,
+            }),
+        ).toEqual([]);
+    });
+
+    it("offers the usual four when there is no closing time", () => {
+        expect(
+            buildDeliveryWindows(friday(9), 0, undefined, { closeAt: null, bufferMinutes: 60 }).length,
+        ).toBe(4);
     });
 });

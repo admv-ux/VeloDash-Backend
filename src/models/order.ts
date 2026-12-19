@@ -65,6 +65,20 @@ export enum OrderPaymentStatus {
  * The three the brief names, and they are genuinely different errands for
  * the driver, which is why the app shows different instructions for each.
  */
+/**
+ * What to do when the store does not have something the customer ordered.
+ *
+ * Asked at checkout rather than rung through at the counter: our buyer is on
+ * a phone or a website with no way to reach the customer in the moment, and
+ * guessing is how a vegan ends up with dairy.
+ */
+export enum SubstitutionPreference {
+    /** Closest equivalent, same size and kind, at a similar price. */
+    SUBSTITUTE = "substitute",
+    /** Leave it out and refund that line. */
+    REFUND = "refund",
+}
+
 export enum PickupHandoffType {
     CURBSIDE = "curbside",
     COUNTER = "counter",
@@ -264,6 +278,49 @@ export class Order {
 
     @Column({ type: "text", nullable: true })
     storeAddress: string | null;
+
+    /**
+     * What the customer wants done about anything the store is out of.
+     *
+     * Null on an ordinary order, where the merchant picks their own stock and
+     * the question does not arise.
+     */
+    @Column({ type: "enum", enum: SubstitutionPreference, nullable: true })
+    substitutionPreference: SubstitutionPreference | null;
+
+    /** The customer's own words about swaps, e.g. "no nuts, any brand of rice". */
+    @Column({ type: "text", nullable: true })
+    substitutionNote: string | null;
+
+    /**
+     * What the store actually charged us.
+     *
+     * Typed in by whoever bought it, so the gap between the shelf price we
+     * quoted and the till is visible per order rather than only in a monthly
+     * total. This is the number that says whether the markup is working.
+     */
+    @Column({ type: "decimal", precision: 10, scale: 2, nullable: true })
+    conciergeStoreTotalPaid: number | null;
+
+    /**
+     * When the store said it would be packed.
+     *
+     * Their estimate, not ours, and only a guide: the job is still released
+     * by hand when the store actually says it is ready. Shown on the queue so
+     * the desk knows which card to look at next.
+     */
+    @Column({ type: "timestamptz", nullable: true })
+    conciergeEstimatedReadyAt: Date | null;
+
+    /**
+     * How much of this order has been refunded without cancelling it.
+     *
+     * The store was out of two things, we bought the rest, and the customer
+     * is owed the difference. A full refund is a different thing and sets the
+     * status instead, which is why this is a running total and not a flag.
+     */
+    @Column({ type: "decimal", precision: 10, scale: 2, default: 0 })
+    partialRefundTotal: number;
 
     /** When our team placed the order with the store. */
     @Column({ type: "timestamp", nullable: true })

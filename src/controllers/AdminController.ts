@@ -118,6 +118,8 @@ export class AdminController {
                 conciergeTier: m.conciergeTier,
                 conciergeChainSlug: m.conciergeChainSlug,
                 conciergeLeadMinutes: leadMinutesFor(m),
+                conciergePausedUntil: m.conciergePausedUntil,
+                conciergePauseReason: m.conciergePauseReason,
             })));
         } catch (error) {
             log.error("Error fetching merchants:", error);
@@ -153,6 +155,8 @@ export class AdminController {
                 conciergeTier: merchant.conciergeTier,
                 conciergeChainSlug: merchant.conciergeChainSlug,
                 conciergeLeadMinutes: leadMinutesFor(merchant),
+                conciergePausedUntil: merchant.conciergePausedUntil,
+                conciergePauseReason: merchant.conciergePauseReason,
             });
         } catch (error) {
             log.error("Error fetching merchant by ID:", error);

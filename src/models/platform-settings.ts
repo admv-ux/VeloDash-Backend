@@ -43,6 +43,17 @@ export class PlatformSettings {
     @Column({ type: "decimal", precision: 10, scale: 2, default: 15.00 })
     smallOrderThreshold: number;
 
+    /**
+     * Minimum basket at a concierge store, where it applies instead of
+     * minimumOrderValue.
+     *
+     * Higher than an ordinary order on purpose: we buy these with our own
+     * card and send a driver across a city for them, so a ten dollar basket
+     * costs more to serve than it earns.
+     */
+    @Column({ type: "decimal", precision: 10, scale: 2, default: 30.00 })
+    conciergeMinimumOrder: number;
+
     @Column({ type: "decimal", precision: 5, scale: 2, default: 10.00 })
     defaultPickupFeeRate: number;
 

@@ -1,5 +1,5 @@
 import { AppDataSource } from "../db/data-source";
-import { Order, OrderStatus } from "../models/order";
+import { Order, OrderStatus, PickupHandoffType } from "../models/order";
 import { MerchantProfile, FulfillmentType } from "../models/merchant-profile";
 import {
     TIER_LEAD_MINUTES,
@@ -286,6 +286,10 @@ export class ConciergeService {
             // Deterministic and ours, so the store never collides with a real
             // person's account and a re-provision is recognisable.
             email: branchEmail(chain.slug, zip, branch),
+            // Every chain on the list is a US one. Stated, so the country
+            // filter on the driver job board never offers a Ghana driver a
+            // Walmart in Houston.
+            country: "US",
             status: UserStatus.ACTIVE,
         });
         await this.userRepo.save(user);
@@ -348,15 +352,25 @@ export class ConciergeService {
         return buildDeliveryWindows(now, leadMinutesFor(profile), profile?.timezone);
     }
 
-    /** Everything waiting on our team, oldest first. */
+    /**
+     * Everything waiting on our team, most urgent window first.
+     *
+     * Sorted by the window rather than by age because the window is the
+     * promise: an order placed an hour ago for a slot this afternoon is less
+     * urgent than one placed a minute ago for a slot that opens shortly.
+     * Orders with no window fall to the end, where createdAt breaks the tie.
+     *
+     * The merchant profile is loaded two levels down on purpose. The card
+     * has to name the chain, and `merchant` alone does not carry it.
+     */
     async queue(): Promise<Order[]> {
         return this.orderRepo.find({
             where: [
                 { status: OrderStatus.PENDING_CONCIERGE },
                 { status: OrderStatus.ORDERED_AWAITING_PREP },
             ],
-            relations: ["customer", "merchant"],
-            order: { createdAt: "ASC" },
+            relations: { customer: true, merchant: { merchantProfile: true } },
+            order: { deliveryWindowStart: { direction: "ASC", nulls: "LAST" }, createdAt: "ASC" },
         });
     }
 
@@ -451,6 +465,7 @@ export class ConciergeService {
             confirmationCode: string;
             pickupName: string;
             pickupInstructions?: string | null;
+            handoffType?: PickupHandoffType | null;
             storeZipCode?: string | null;
             storeAddress?: string | null;
         },
@@ -475,6 +490,14 @@ export class ConciergeService {
         order.conciergeConfirmationCode = details.confirmationCode.trim();
         order.conciergePickupName = details.pickupName.trim();
         order.conciergePickupInstructions = details.pickupInstructions?.trim() || null;
+        if (details.handoffType !== undefined && details.handoffType !== null) {
+            if (!Object.values(PickupHandoffType).includes(details.handoffType)) {
+                throw new Error(
+                    `handoffType must be one of: ${Object.values(PickupHandoffType).join(", ")}`,
+                );
+            }
+            order.conciergeHandoffType = details.handoffType;
+        }
         if (details.storeZipCode) order.storeZipCode = details.storeZipCode.trim();
         if (details.storeAddress) order.storeAddress = details.storeAddress.trim();
         order.conciergeOrderedAt = new Date();
@@ -510,6 +533,13 @@ export class ConciergeService {
         }
         if (!order.storeZipCode) {
             throw new Error("Log the store zip code before dispatching");
+        }
+        // Without this the driver knows the code but not where to stand, and
+        // a curbside bay, a shelf and a drive-thru lane are three different
+        // errands. The brief makes it required before dispatch for that
+        // reason, so it is a hard stop like the others.
+        if (!order.conciergeHandoffType) {
+            throw new Error("Choose how the order is handed over before dispatching");
         }
 
         const previous = order.status;

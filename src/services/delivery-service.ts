@@ -1,6 +1,7 @@
 import { Not, In } from "typeorm";
 import { AppDataSource } from "../db/data-source";
-import { Order, OrderStatus, DeliveryType, OrderCancelledBy, OrderPaymentMethod } from "../models/order";
+import { Order, OrderStatus, DeliveryType, OrderCancelledBy, OrderPaymentMethod, PickupHandoffType } from "../models/order";
+import { zipsAreNear, normaliseZip } from "../config/concierge-chains";
 import { OrderStatusHistory } from "../models/order-status-history";
 import { MerchantProfile } from "../models/merchant-profile";
 import { User } from "../models/user";
@@ -34,6 +35,38 @@ const CODE_ATTEMPTS_TTL = 3600;
  */
 const LOCAL_FIRST_REFUSAL_MS = 5 * 60_000;
 
+/**
+ * May this driver see this concierge job yet?
+ *
+ * Pure and exported because it is the whole of Epic 3's dispatch rule, and
+ * burying it inside a query builder is how it would go untested.
+ *
+ * Matched on zip and never on distance: a concierge store is created from a
+ * chain and a zip and has no coordinates, so a radius check would hide every
+ * one of these jobs from every driver.
+ */
+export function conciergeJobVisibleTo(
+    driverZip: string | null | undefined,
+    storeZip: string | null | undefined,
+    releasedAt: Date,
+    now: Date = new Date(),
+): boolean {
+    const driver = normaliseZip(driverZip);
+    const store = normaliseZip(storeZip);
+    if (!driver || !store) return false;
+
+    // The store's own zip always sees it, from the moment it is released.
+    if (driver === store) return true;
+
+    if (!zipsAreNear(driver, store)) return false;
+
+    // The wider patch waits out the local head start, so nobody crosses a
+    // city for a bay a nearer driver was about to take. After that it opens,
+    // because an unclaimed job helps no one.
+    const waited = now.getTime() - releasedAt.getTime();
+    return waited >= LOCAL_FIRST_REFUSAL_MS;
+}
+
 // ── Result Types ────────────────────────────────────────────────────
 
 export interface AvailableDelivery {
@@ -63,6 +96,8 @@ export interface AvailableDelivery {
     conciergeConfirmationCode: string | null;
     conciergePickupName: string | null;
     conciergePickupInstructions: string | null;
+    /** Where the driver collects: a bay, a shelf or a drive-thru lane. */
+    conciergeHandoffType: PickupHandoffType | null;
     /** The two hour slot the customer chose, if this is a concierge order. */
     deliveryWindowStart: Date | null;
     deliveryWindowEnd: Date | null;
@@ -146,16 +181,16 @@ export class DeliveryService {
             // Skip loads this driver's vehicle cannot carry.
             if (!vehicleMeetsTier(driverVehicle, order.requiredVehicleTier)) continue;
 
-            // A concierge pickup goes to drivers in the store's own zip
-            // first, so nobody drives across a city to a curbside bay. After
-            // the head start it opens to everyone in radius, because an
-            // unclaimed job helps no one.
+            // A concierge pickup is matched by zip, never by distance. These
+            // stores are created from a chain and a zip and carry no
+            // coordinates at all, so the radius check below would otherwise
+            // hide every one of them from every driver.
             const isConcierge = !!order.storeZipCode;
-            if (isConcierge && driverZip !== order.storeZipCode) {
-                const releasedAt = order.readyAt ?? order.createdAt;
-                const headStartOver =
-                    Date.now() - new Date(releasedAt).getTime() >= LOCAL_FIRST_REFUSAL_MS;
-                if (!headStartOver) continue;
+            if (isConcierge) {
+                const releasedAt = new Date(order.readyAt ?? order.createdAt);
+                if (!conciergeJobVisibleTo(driverZip, order.storeZipCode, releasedAt)) {
+                    continue;
+                }
             }
 
             // Merchant profile is already left-joined above (businessName + coords),
@@ -167,12 +202,14 @@ export class DeliveryService {
 
             // Enforce the radius. If we cannot compute the distance (no driver or
             // merchant coordinates) the order is EXCLUDED, not shown at "0 km".
-            if (lat == null || lng == null || merchantLat == null || merchantLng == null) {
-                continue;
-            }
-            const estimatedDistanceKm = this.haversineDistance(merchantLat, merchantLng, lat, lng);
-            if (estimatedDistanceKm > radiusKm) {
-                continue; // too far - skip
+            const canMeasure =
+                lat != null && lng != null && merchantLat != null && merchantLng != null;
+            const estimatedDistanceKm = canMeasure
+                ? this.haversineDistance(merchantLat!, merchantLng!, lat!, lng!)
+                : null;
+            if (!isConcierge) {
+                if (estimatedDistanceKm === null) continue;
+                if (estimatedDistanceKm > radiusKm) continue; // too far - skip
             }
 
             deliveries.push({
@@ -184,7 +221,10 @@ export class DeliveryService {
                 deliveryAddress: order.deliveryAddress,
                 deliveryLat: order.deliveryLat,
                 deliveryLng: order.deliveryLng,
-                estimatedDistanceKm: Math.round(estimatedDistanceKm * 10) / 10,
+                estimatedDistanceKm:
+                    estimatedDistanceKm === null
+                        ? null
+                        : Math.round(estimatedDistanceKm * 10) / 10,
                 deliveryFee: Number(order.deliveryFee),
                 itemCount: Array.isArray(order.items) ? order.items.length : 0,
                 currency: order.currency || "GHS",
@@ -193,9 +233,14 @@ export class DeliveryService {
                 isConciergePickup: isConcierge,
                 storeZipCode: order.storeZipCode,
                 storeAddress: order.storeAddress,
-                conciergeConfirmationCode: order.conciergeConfirmationCode,
-                conciergePickupName: order.conciergePickupName,
+                // The confirmation number and the name on the order are what
+                // collect a paid bag of shopping. They are deliberately not
+                // on an open job that every nearby driver can see: they are
+                // handed over once this driver has claimed it.
+                conciergeConfirmationCode: null,
+                conciergePickupName: null,
                 conciergePickupInstructions: order.conciergePickupInstructions,
+                conciergeHandoffType: order.conciergeHandoffType,
                 deliveryWindowStart: order.deliveryWindowStart,
                 deliveryWindowEnd: order.deliveryWindowEnd,
             });
@@ -256,19 +301,34 @@ export class DeliveryService {
             const fromStatus = order.status;
             order.driverId = driverId;
             order.status = OrderStatus.DRIVER_ASSIGNED;
-            order.driverPickupCode = String(Math.floor(1000 + Math.random() * 9000));
+
+            // A concierge pickup gets no handshake code, and this matters a
+            // great deal: the person at the counter works for Walmart, not
+            // for us, and updateStatus refuses to mark an order collected
+            // while an unverified code exists. Minting one here would leave
+            // every one of these jobs permanently stuck at the store with no
+            // way for the driver to finish it. The store's own confirmation
+            // number is the handshake, and the store checks it when it hands
+            // the bag over.
+            const isConciergePickup = !!order.storeZipCode;
+            order.driverPickupCode = isConciergePickup
+                ? null
+                : String(Math.floor(1000 + Math.random() * 9000));
 
             await this.orderRepo.save(order);
 
             // Count the acceptance (drives the driver acceptance-rate stat, same as rides).
             await AppDataSource.getRepository(DriverProfile).increment({ userId: driverId }, "ridesAccepted", 1).catch(() => {});
 
-            // Tell the driver their pickup PIN (also shown big + as a QR in the app).
+            // Tell the driver what they will actually be asked for. The two
+            // jobs are different enough that one message cannot serve both.
             await this.notificationService.notify(
                 driverId,
                 NotificationType.ORDER_PICKED_UP,
-                "Your pickup code",
-                `Show code ${order.driverPickupCode} to the merchant to collect order #${order.orderNumber}.`,
+                isConciergePickup ? "Pre-paid pickup" : "Your pickup code",
+                isConciergePickup
+                    ? `Order #${order.orderNumber} is already paid for. Quote the store's confirmation number at the counter. Do not pay or shop.`
+                    : `Show code ${order.driverPickupCode} to the merchant to collect order #${order.orderNumber}.`,
                 { orderId, driverPickupCode: order.driverPickupCode }
             );
             await this.recordStatusChange(orderId, fromStatus, OrderStatus.DRIVER_ASSIGNED, driverId, "driver", "Driver accepted delivery");

@@ -274,3 +274,35 @@ export function launchAreaForZip(zip: string | null | undefined): LaunchArea | n
     if (!z) return null;
     return LAUNCH_AREAS.find((a) => a.zips.includes(z)) ?? null;
 }
+
+/**
+ * Is this driver close enough to the store to be offered the job?
+ *
+ * The brief asks for "in or adjacent to" the store's zip. True adjacency
+ * needs a boundary database we do not have, so this uses the two things we
+ * do know, in order of confidence:
+ *
+ *   the same zip, which is the case this exists for;
+ *   the same launch area, because those were chosen as one patch a driver
+ *     works, and a driver in Hollywood can reach Westwood;
+ *   the same three digit prefix, which is the postal service's own sorting
+ *     area and the best proxy available outside a launch city.
+ *
+ * Deliberately not distance: a concierge store has no coordinates, and
+ * requiring them is what would keep these jobs off every driver's screen.
+ */
+export function zipsAreNear(
+    a: string | null | undefined,
+    b: string | null | undefined,
+): boolean {
+    const x = normaliseZip(a);
+    const y = normaliseZip(b);
+    if (!x || !y) return false;
+    if (x === y) return true;
+
+    const areaA = launchAreaForZip(x);
+    const areaB = launchAreaForZip(y);
+    if (areaA && areaB) return areaA === areaB;
+
+    return x.slice(0, 3) === y.slice(0, 3);
+}

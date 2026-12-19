@@ -59,6 +59,18 @@ export enum OrderPaymentStatus {
     REFUNDED = "refunded",
 }
 
+/**
+ * How a packed concierge order is handed over.
+ *
+ * The three the brief names, and they are genuinely different errands for
+ * the driver, which is why the app shows different instructions for each.
+ */
+export enum PickupHandoffType {
+    CURBSIDE = "curbside",
+    COUNTER = "counter",
+    DRIVE_THRU = "drive_thru",
+}
+
 export enum DeliveryType {
     DELIVERY = "delivery",
     PICKUP = "pickup",
@@ -230,6 +242,17 @@ export class Order {
     /** "Curbside bay 4", "inside pickup shelf", and so on. */
     @Column({ type: "text", nullable: true })
     conciergePickupInstructions: string | null;
+
+    /**
+     * Where in the shop the driver actually collects.
+     *
+     * A separate field from the free-text instructions because the driver's
+     * screen has to branch on it: pulling into a numbered bay, walking to a
+     * shelf and sitting in a drive-thru lane are three different jobs, and a
+     * sentence of prose cannot be read by the app to tell them apart.
+     */
+    @Column({ type: "enum", enum: PickupHandoffType, nullable: true })
+    conciergeHandoffType: PickupHandoffType | null;
 
     /**
      * Zip of the store, not the customer. Dispatch matches drivers against

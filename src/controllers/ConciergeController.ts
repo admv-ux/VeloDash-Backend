@@ -51,7 +51,12 @@ export class ConciergeController {
                     conciergeConfirmationCode: o.conciergeConfirmationCode,
                     conciergePickupName: o.conciergePickupName,
                     conciergePickupInstructions: o.conciergePickupInstructions,
+                    conciergeHandoffType: o.conciergeHandoffType,
                     conciergeOrderedAt: o.conciergeOrderedAt,
+                    // Which shelf this store sits on, so the queue can be
+                    // filtered and badged without a second call per card.
+                    conciergeTier:
+                        (o as any).merchant?.merchantProfile?.conciergeTier ?? null,
                 })),
                 total: orders.length,
             });
@@ -93,6 +98,7 @@ export class ConciergeController {
                     confirmationCode: req.body.confirmationCode,
                     pickupName: req.body.pickupName,
                     pickupInstructions: req.body.pickupInstructions,
+                    handoffType: req.body.handoffType,
                     storeZipCode: req.body.storeZipCode,
                     storeAddress: req.body.storeAddress,
                 },

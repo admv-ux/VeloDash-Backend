@@ -12,6 +12,7 @@ import { Identification } from "../models/identification";
 import { User } from "../models/user";
 import { UserProfile } from "../models/user-profile";
 import { rewriteToPublicAssetUrl } from "../services/upload-service";
+import { normaliseZip } from "../config/concierge-chains";
 
 const log = createServiceLogger("DriverController");
 
@@ -345,6 +346,7 @@ export class DriverController {
                     licenseNumber: driverProfile.licenseNumber,
                     licensePhotoUrl,
                     region: driverProfile.region,
+                    zipCode: driverProfile.zipCode,
                     verificationStatus: driverProfile.status,
                     identification: identification ? {
                         idType: identification.type,
@@ -377,12 +379,26 @@ export class DriverController {
                 return res.status(404).json({ message: "Driver profile not found" });
             }
 
-            const { fullName, vehicleModel, vehicleColor, plateNumber, photoUrl } = req.body;
+            const { fullName, vehicleModel, vehicleColor, plateNumber, photoUrl, zipCode } =
+                req.body;
             if (fullName) driverProfile.fullName = fullName;
             if (vehicleModel) driverProfile.vehicleModel = vehicleModel;
             if (vehicleColor) driverProfile.vehicleColor = vehicleColor;
             if (plateNumber) driverProfile.plateNumber = plateNumber;
             if (photoUrl) driverProfile.photoUrl = photoUrl;
+            // The zip a US driver works out of. Concierge pickups are offered
+            // by zip, not by distance, because the chain branches we buy from
+            // carry no coordinates. Without this the driver is offered none of
+            // them. An empty string clears it.
+            if (zipCode !== undefined) {
+                const zip = normaliseZip(zipCode);
+                if (zipCode && !zip) {
+                    return res
+                        .status(400)
+                        .json({ message: "Enter a five digit zip code, or leave it blank" });
+                }
+                driverProfile.zipCode = zip;
+            }
 
             await this.driverProfileRepo.save(driverProfile);
 

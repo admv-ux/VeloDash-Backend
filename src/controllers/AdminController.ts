@@ -23,6 +23,7 @@ import { Identification, IdentificationStatus } from "../models/identification";
 import { NotificationService } from "../services/notification-service";
 import { NotificationType } from "../models/notification";
 import { leadMinutesFor } from "../services/concierge-service";
+import { normaliseZip } from "../config/concierge-chains";
 import crypto from "crypto";
 
 const log = createServiceLogger("AdminController");
@@ -73,6 +74,7 @@ export class AdminController {
                 license_number: d.licenseNumber,
                 license_photo_url: d.licensePhotoUrl,
                 region: d.region,
+                zip_code: d.zipCode,
                 status: d.status,
                 user_status: d.user?.status || "inactive",
                 created_date: d.createdAt,
@@ -302,7 +304,7 @@ export class AdminController {
     updateDriver = async (req: Request, res: Response) => {
         try {
             const userId = req.params.id;
-            const { full_name, email, phone, vehicle_type, vehicle_number, license_number, status } = req.body;
+            const { full_name, email, phone, vehicle_type, vehicle_number, license_number, status, zip_code } = req.body;
 
             const user = await this.userRepo.findOneBy({ id: userId });
             const driver = await this.driverRepo.findOneBy({ userId });
@@ -318,6 +320,18 @@ export class AdminController {
             if (vehicle_type) driver.vehicleType = vehicle_type;
             if (vehicle_number) driver.plateNumber = vehicle_number;
             if (license_number) driver.licenseNumber = license_number;
+            // The zip this driver works out of. Concierge pickups are offered
+            // by zip rather than by distance, so a US driver with none of this
+            // set is offered no concierge job at all. Blank clears it.
+            if (zip_code !== undefined) {
+                const zip = normaliseZip(zip_code);
+                if (zip_code && !zip) {
+                    return res
+                        .status(400)
+                        .json({ message: "Enter a five digit zip code, or leave it blank" });
+                }
+                driver.zipCode = zip;
+            }
             await this.driverRepo.save(driver);
 
             await AuditLogController.record({

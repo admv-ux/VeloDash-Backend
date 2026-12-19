@@ -243,6 +243,16 @@ export class DeliveryController {
                 // The driver screen shows the customer's name/phone at drop-off.
                 (delivery as any).buyerName = (delivery as any).customer?.buyerProfile?.fullName || null;
                 (delivery as any).buyerPhone = (delivery as any).customer?.phoneNumber || null;
+
+                // A concierge pickup is collected from a branch of a chain we do
+                // not partner with, so the street address lives on the order, not
+                // on the storefront profile. Without this the driver is sent to
+                // the chain's generic address, or to nothing at all.
+                (delivery as any).isConciergePickup = !!delivery.storeZipCode;
+                if (delivery.storeZipCode) {
+                    (delivery as any).pickupAddress =
+                        delivery.storeAddress || profile?.address || null;
+                }
             }
 
             return res.status(200).json({ delivery });

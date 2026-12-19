@@ -54,6 +54,14 @@ export class PlatformSettings {
     @Column({ type: "decimal", precision: 10, scale: 2, default: 30.00 })
     conciergeMinimumOrder: number;
 
+    /**
+     * Above this, a customer's first concierge order waits for somebody to
+     * confirm it is real before we spend our own money at a till. Zero turns
+     * the hold off.
+     */
+    @Column({ type: "decimal", precision: 10, scale: 2, default: 120.00 })
+    conciergeVerifyFirstOrderOver: number;
+
     @Column({ type: "decimal", precision: 5, scale: 2, default: 10.00 })
     defaultPickupFeeRate: number;
 

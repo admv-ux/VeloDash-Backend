@@ -574,6 +574,14 @@ export class OrderService {
                     ? (input.substitutionPreference ?? SubstitutionPreference.SUBSTITUTE)
                     : null,
                 substitutionNote: isConcierge ? (input.substitutionNote?.trim() || null) : null,
+                // A large first order spends our own money at a till before
+                // anybody has met this customer. Held rather than refused:
+                // most of them are real, and the desk clears it in a minute.
+                conciergeVerificationRequired: isConcierge && (await this.needsFirstOrderCheck(
+                    userId,
+                    chargedTotal,
+                    settings,
+                )),
             });
 
             const savedOrder = await this.orderRepo.save(order);
@@ -1173,6 +1181,30 @@ export class OrderService {
             await this.notifyConciergeConfirmed(order);
         }
         await this.sendOrderCodesNotification(order);
+    }
+
+    /**
+     * Is this a first concierge order big enough to check first?
+     *
+     * "First" counts any order this customer has had delivered before, not
+     * just a concierge one: somebody we have already served is not a stranger
+     * whatever they bought last time.
+     */
+    private async needsFirstOrderCheck(
+        customerId: string,
+        total: number,
+        settings: PlatformSettings | null,
+    ): Promise<boolean> {
+        const threshold = Number(settings?.conciergeVerifyFirstOrderOver ?? 120);
+        if (!(threshold > 0) || total < threshold) return false;
+
+        const served = await this.orderRepo.count({
+            where: {
+                customerId,
+                status: In([OrderStatus.DELIVERED, OrderStatus.COMPLETED]),
+            },
+        });
+        return served === 0;
     }
 
     /**

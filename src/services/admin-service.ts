@@ -1932,6 +1932,8 @@ export class AdminService {
             smallOrderThreshold: number;
             /** The higher floor that applies at a concierge store. */
             conciergeMinimumOrder: number;
+            /** Above this, a first concierge order waits to be checked. */
+            conciergeVerifyFirstOrderOver: number;
             defaultPickupFeeRate: number;
             deliveryBaseFee: number;
             deliveryPerKmFee: number;

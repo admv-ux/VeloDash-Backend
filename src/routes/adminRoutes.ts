@@ -1770,6 +1770,12 @@ router.post("/concierge/orders/:id/boost", adminRole, conciergeController.boostD
 router.post("/concierge/orders/:id/refund-part", adminRole, conciergeController.refundPart);
 // What the person handling this order needs the next person to know.
 router.post("/concierge/orders/:id/note", adminRole, conciergeController.setStaffNote);
+// A large first order, held until somebody confirms the customer is real.
+router.post("/concierge/orders/:id/verify", adminRole, conciergeController.verifyCustomer);
+router.get("/concierge/accounts", adminRole, conciergeController.storeAccounts);
+router.post("/concierge/accounts", adminRole, conciergeController.addStoreAccount);
+router.post("/concierge/accounts/:id/use", adminRole, conciergeController.useStoreAccount);
+router.post("/concierge/accounts/:id/active", adminRole, conciergeController.setStoreAccountActive);
 router.post("/concierge/stores", adminRole, conciergeController.provisionStore);
 // Holidays, a chain that stopped doing pickup, a zip with no drivers this week.
 router.post("/concierge/stores/:id/pause", adminRole, conciergeController.setPause);

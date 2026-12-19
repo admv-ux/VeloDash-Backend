@@ -54,6 +54,9 @@ function card(o: any) {
             o.conciergeStoreTotalPaid === null ? null : Number(o.conciergeStoreTotalPaid),
         partialRefundTotal: Number(o.partialRefundTotal || 0),
         conciergeStaffNote: o.conciergeStaffNote,
+        conciergeVerificationRequired: !!o.conciergeVerificationRequired,
+        conciergeVerifiedAt: o.conciergeVerifiedAt,
+        conciergeVerificationMethod: o.conciergeVerificationMethod,
         // Hot food and anything frozen cannot sit in a boot. Worked out from
         // the shelf each item came from, so the desk sees it on the card.
         hasTemperatureSensitive: hasTemperatureSensitiveItems(o),
@@ -74,6 +77,8 @@ function card(o: any) {
         // Which shelf this store sits on, so the queue can be filtered and
         // badged without a second call per card.
         conciergeTier: o.merchant?.merchantProfile?.conciergeTier ?? null,
+        // So the card can name which of the chain's logins to buy on.
+        conciergeChainSlug: o.merchant?.merchantProfile?.conciergeChainSlug ?? null,
     };
 }
 
@@ -144,6 +149,33 @@ export class ConciergeController {
                 return res.status(400).json({ message });
             }
             log.error("Error pausing a concierge store", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /** Somebody confirmed a large first order is real. */
+    verifyCustomer = async (req: AuthRequest, res: Response) => {
+        try {
+            const order = await conciergeService.verifyCustomer(
+                req.params.id,
+                req.body.method,
+                req.user?.id ?? null,
+            );
+            return res.json({
+                message: "Customer verified. You can buy this order now.",
+                verifiedAt: order.conciergeVerifiedAt,
+                method: order.conciergeVerificationMethod,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("not found") ||
+                message.includes("never held") ||
+                message.includes("method must be")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error verifying a concierge customer", { error: message });
             return res.status(500).json({ message: "Internal server error" });
         }
     };
@@ -333,6 +365,74 @@ export class ConciergeController {
             tiers: Object.values(ConciergeTier),
             launchAreas: LAUNCH_AREAS,
         });
+    };
+
+    // ── Store logins ────────────────────────────────────────────────
+
+    /** The rotation for a chain, least used first. */
+    storeAccounts = async (req: AuthRequest, res: Response) => {
+        try {
+            const chainSlug = typeof req.query.chainSlug === "string" ? req.query.chainSlug : undefined;
+            const accounts = await conciergeService.storeAccounts(chainSlug);
+            return res.json({ accounts });
+        } catch (error) {
+            log.error("Error listing concierge store accounts", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    addStoreAccount = async (req: AuthRequest, res: Response) => {
+        try {
+            const account = await conciergeService.addStoreAccount({
+                chainSlug: req.body.chainSlug,
+                label: req.body.label,
+                note: req.body.note,
+            });
+            return res.status(201).json({ message: "Account added", account });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("Unknown concierge chain") ||
+                message.includes("label is required") ||
+                message.includes("Do not put a password")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error adding a concierge store account", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /** Count a use, so the next buyer gets a different login. */
+    useStoreAccount = async (req: AuthRequest, res: Response) => {
+        try {
+            const account = await conciergeService.useStoreAccount(req.params.id);
+            return res.json({ message: `Using ${account.label}`, account });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (message.includes("not found")) return res.status(404).json({ message });
+            log.error("Error using a concierge store account", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    setStoreAccountActive = async (req: AuthRequest, res: Response) => {
+        try {
+            const account = await conciergeService.setStoreAccountActive(
+                req.params.id,
+                req.body.isActive !== false,
+                req.body.reason ?? null,
+            );
+            return res.json({
+                message: account.isActive ? `${account.label} is back in rotation` : `${account.label} is out of rotation`,
+                account,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (message.includes("not found")) return res.status(404).json({ message });
+            log.error("Error changing a concierge store account", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
     };
 
     /** Create (or find) the storefront a chain's catalogue imports into. */

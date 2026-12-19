@@ -1,6 +1,11 @@
 import { AppDataSource } from "../db/data-source";
 import { IsNull, Not, LessThan } from "typeorm";
-import { Order, OrderStatus, PickupHandoffType } from "../models/order";
+import {
+    Order,
+    OrderStatus,
+    PickupHandoffType,
+    ConciergeVerificationMethod,
+} from "../models/order";
 import { MerchantProfile, FulfillmentType } from "../models/merchant-profile";
 import {
     TIER_LEAD_MINUTES,
@@ -18,6 +23,7 @@ import { UserRole, RoleStatus } from "../models/user-role";
 import { v4 as uuidv4 } from "uuid";
 import { OrderStatusHistory } from "../models/order-status-history";
 import { MerchantOperatingHours } from "../models/merchant-operating-hours";
+import { ConciergeStoreAccount } from "../models/concierge-store-account";
 import { PlatformSettings } from "../models/platform-settings";
 import { createServiceLogger } from "../utils/logger";
 import { WalletService } from "./wallet-service";
@@ -296,6 +302,7 @@ export class ConciergeService {
     private roleRepo = AppDataSource.getRepository(Role);
     private userRoleRepo = AppDataSource.getRepository(UserRole);
     private hoursRepo = AppDataSource.getRepository(MerchantOperatingHours);
+    private storeAccountRepo = AppDataSource.getRepository(ConciergeStoreAccount);
     private walletService = new WalletService();
     private notifications = new NotificationService();
 
@@ -829,6 +836,13 @@ export class ConciergeService {
         if (!details.pickupName?.trim()) {
             throw new Error("A pickup name is required");
         }
+        // The point of the hold: nobody spends our money at a till on a large
+        // first order until somebody has confirmed it is a real customer.
+        if (order.conciergeVerificationRequired && !order.conciergeVerifiedAt) {
+            throw new Error(
+                "Verify this customer before buying: it is their first order and a large one",
+            );
+        }
 
         const previous = order.status;
         order.conciergeConfirmationCode = details.confirmationCode.trim();
@@ -869,6 +883,104 @@ export class ConciergeService {
         log.info("Concierge order placed with store", {
             orderId, confirmation: order.conciergeConfirmationCode,
         });
+        return saved;
+    }
+
+    // ── Store accounts ──────────────────────────────────────────────
+
+    /**
+     * The accounts for a chain, least used first.
+     *
+     * Order matters: it is the rotation. Whoever is buying takes the one at
+     * the top, which is how no single login ends up carrying a chain's whole
+     * volume and getting closed.
+     */
+    async storeAccounts(chainSlug?: string): Promise<ConciergeStoreAccount[]> {
+        return this.storeAccountRepo.find({
+            where: chainSlug ? { chainSlug } : {},
+            order: { isActive: "DESC", useCount: "ASC", createdAt: "ASC" },
+        });
+    }
+
+    async addStoreAccount(input: {
+        chainSlug: string;
+        label: string;
+        note?: string | null;
+    }): Promise<ConciergeStoreAccount> {
+        const chain = chainBySlug(input.chainSlug);
+        if (!chain) throw new Error(`Unknown concierge chain: ${input.chainSlug}`);
+        const label = input.label?.trim();
+        if (!label) throw new Error("A label is required, so the team knows which account this is");
+        // Said out loud because the obvious next thought is to paste one in.
+        if (/password|passwd|pwd\s*[:=]/i.test(`${label} ${input.note ?? ""}`)) {
+            throw new Error("Do not put a password here. Record which account it is, not how to log in.");
+        }
+
+        const account = this.storeAccountRepo.create({
+            chainSlug: chain.slug,
+            label,
+            note: input.note?.trim() || null,
+        });
+        const saved = await this.storeAccountRepo.save(account);
+        log.info("Concierge store account added", { chain: chain.slug, id: saved.id });
+        return saved;
+    }
+
+    /** Count a use, which is what moves it down the rotation. */
+    async useStoreAccount(id: string): Promise<ConciergeStoreAccount> {
+        const account = await this.storeAccountRepo.findOne({ where: { id } });
+        if (!account) throw new Error("Store account not found");
+        account.useCount += 1;
+        account.lastUsedAt = new Date();
+        return this.storeAccountRepo.save(account);
+    }
+
+    /** A chain locked it out, or it came back. */
+    async setStoreAccountActive(
+        id: string,
+        isActive: boolean,
+        reason: string | null,
+    ): Promise<ConciergeStoreAccount> {
+        const account = await this.storeAccountRepo.findOne({ where: { id } });
+        if (!account) throw new Error("Store account not found");
+        account.isActive = isActive;
+        account.disabledReason = isActive ? null : reason?.trim() || null;
+        const saved = await this.storeAccountRepo.save(account);
+        log.warn(isActive ? "Concierge store account restored" : "Concierge store account disabled", {
+            id, chain: account.chainSlug, reason: account.disabledReason,
+        });
+        return saved;
+    }
+
+    /**
+     * Somebody confirmed a large first order is real.
+     *
+     * The method goes on the record because "we checked" is not an audit
+     * trail, and the question that gets asked after a chargeback is which
+     * check was done.
+     */
+    async verifyCustomer(
+        orderId: string,
+        method: ConciergeVerificationMethod,
+        adminId: string | null,
+    ): Promise<Order> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order) throw new Error("Order not found");
+        if (!order.conciergeVerificationRequired) {
+            throw new Error("This order was never held for verification");
+        }
+        if (!Object.values(ConciergeVerificationMethod).includes(method)) {
+            throw new Error(
+                `method must be one of: ${Object.values(ConciergeVerificationMethod).join(", ")}`,
+            );
+        }
+
+        order.conciergeVerifiedAt = new Date();
+        order.conciergeVerifiedBy = adminId;
+        order.conciergeVerificationMethod = method;
+        const saved = await this.orderRepo.save(order);
+        await this.record(saved, saved.status, saved.status, adminId, `Customer verified by ${method}`);
+        log.info("Concierge customer verified", { orderId, method, adminId });
         return saved;
     }
 

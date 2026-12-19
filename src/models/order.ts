@@ -65,6 +65,16 @@ export enum OrderPaymentStatus {
  * The three the brief names, and they are genuinely different errands for
  * the driver, which is why the app shows different instructions for each.
  */
+/** How somebody proved a first, large order was really theirs. */
+export enum ConciergeVerificationMethod {
+    /** The billing zip on the card matched the one they gave. */
+    BILLING_ZIP = "billing_zip",
+    /** They read back a code sent to the email on the account. */
+    EMAIL_OTP = "email_otp",
+    /** Somebody rang them and they answered. */
+    PHONE_CALL = "phone_call",
+}
+
 /**
  * What to do when the store does not have something the customer ordered.
  *
@@ -332,6 +342,27 @@ export class Order {
      */
     @Column({ type: "text", nullable: true })
     conciergeStaffNote: string | null;
+
+    /**
+     * A first order, for a lot of money, that nobody has checked yet.
+     *
+     * Every other order on this platform spends the merchant's stock. A
+     * concierge order spends our own money at a till before anyone has met
+     * the customer, so a large first one is held until somebody confirms it
+     * is real. Set at checkout; cleared by hand.
+     */
+    @Column({ type: "boolean", default: false })
+    @Index()
+    conciergeVerificationRequired: boolean;
+
+    @Column({ type: "timestamp", nullable: true })
+    conciergeVerifiedAt: Date | null;
+
+    @Column({ type: "uuid", nullable: true })
+    conciergeVerifiedBy: string | null;
+
+    @Column({ type: "enum", enum: ConciergeVerificationMethod, nullable: true })
+    conciergeVerificationMethod: ConciergeVerificationMethod | null;
 
     /** When our team placed the order with the store. */
     @Column({ type: "timestamp", nullable: true })

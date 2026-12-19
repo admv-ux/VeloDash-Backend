@@ -322,6 +322,17 @@ export class Order {
     @Column({ type: "decimal", precision: 10, scale: 2, default: 0 })
     partialRefundTotal: number;
 
+    /**
+     * The desk's own note on this order, never shown to the customer.
+     *
+     * "Store said 20 minutes", "used the Hollywood login", "second attempt,
+     * first card declined". The order history records what happened to the
+     * order; this records what the person handling it needs the next person
+     * to know.
+     */
+    @Column({ type: "text", nullable: true })
+    conciergeStaffNote: string | null;
+
     /** When our team placed the order with the store. */
     @Column({ type: "timestamp", nullable: true })
     conciergeOrderedAt: Date | null;

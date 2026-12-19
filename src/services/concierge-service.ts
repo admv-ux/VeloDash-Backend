@@ -115,6 +115,25 @@ function formatWindow(start: Date, end: Date, timeZone?: string): string {
 }
 
 /**
+ * "2:00 PM - 4:00 PM", or null when there is no window.
+ *
+ * Exported because three different notifications read the window back to the
+ * customer, and three hand-rolled formatters is three chances to print a slot
+ * that does not match the one they picked.
+ */
+export function formatWindowRange(
+    start: Date | string | null | undefined,
+    end: Date | string | null | undefined,
+    timeZone?: string,
+): string | null {
+    if (!start || !end) return null;
+    const from = new Date(start);
+    const to = new Date(end);
+    if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime())) return null;
+    return formatWindow(from, to, timeZone);
+}
+
+/**
  * The windows a customer may choose from.
  *
  * Exported and pure so it can be tested without a database: the arithmetic
@@ -850,6 +869,31 @@ export class ConciergeService {
         log.info("Concierge order placed with store", {
             orderId, confirmation: order.conciergeConfirmationCode,
         });
+        return saved;
+    }
+
+    /**
+     * The desk's own note on an order.
+     *
+     * Saved on its own rather than folded into the pickup dialog, because the
+     * thing worth writing down usually turns up after that dialog has been
+     * closed: the store rang back, the first card bounced, the second login
+     * was the one that worked.
+     */
+    async setStaffNote(
+        orderId: string,
+        note: string | null,
+        adminId: string | null,
+    ): Promise<Order> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order) throw new Error("Order not found");
+        if (!order.storeZipCode && !order.deliveryWindowStart) {
+            throw new Error("Order is not a concierge pickup");
+        }
+
+        order.conciergeStaffNote = note?.trim() || null;
+        const saved = await this.orderRepo.save(order);
+        log.info("Concierge staff note saved", { orderId, adminId, cleared: !order.conciergeStaffNote });
         return saved;
     }
 

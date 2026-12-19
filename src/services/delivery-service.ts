@@ -2,6 +2,7 @@ import { Not, In } from "typeorm";
 import { AppDataSource } from "../db/data-source";
 import { Order, OrderStatus, DeliveryType, OrderCancelledBy, OrderPaymentMethod, PickupHandoffType } from "../models/order";
 import { zipsAreNear, normaliseZip } from "../config/concierge-chains";
+import { formatWindowRange } from "./concierge-service";
 import { OrderStatusHistory } from "../models/order-status-history";
 import { MerchantProfile } from "../models/merchant-profile";
 import { User } from "../models/user";
@@ -357,12 +358,18 @@ export class DeliveryService {
                 updatedAt: new Date().toISOString(),
             });
 
-            // Notify customer
+            // Notify customer. Milestone two of three on a concierge order,
+            // where "a driver is on the way to the merchant" is wrong: there
+            // is no merchant, the shopping is already bought, and the thing
+            // the customer wants back is the window they chose.
+            const window = formatWindowRange(order.deliveryWindowStart, order.deliveryWindowEnd);
             await this.notificationService.notify(
                 order.customerId,
                 NotificationType.ORDER_PICKED_UP,
-                "Driver Assigned! 🚗",
-                `A driver has been assigned to deliver your order #${order.orderNumber}.`,
+                isConciergePickup ? "Driver assigned" : "Driver Assigned! 🚗",
+                isConciergePickup
+                    ? `A driver is collecting order #${order.orderNumber} from the store now.${window ? ` It arrives between ${window}.` : ""}`
+                    : `A driver has been assigned to deliver your order #${order.orderNumber}.`,
                 { orderId, orderNumber: order.orderNumber, status: OrderStatus.DRIVER_ASSIGNED }
             );
 
@@ -492,15 +499,29 @@ export class DeliveryService {
         });
 
         // Notify customer on key transitions
+        // A concierge order was never "picked up from the merchant": we bought
+        // it, a store packed it and a driver collected it, so the sentence has
+        // to say something the customer recognises.
+        const isConcierge = !!order.storeZipCode;
+        const dropBy = order.deliveryWindowEnd
+            ? new Date(order.deliveryWindowEnd).toLocaleTimeString("en-US", {
+                hour: "numeric",
+                minute: "2-digit",
+            })
+            : null;
         const statusMessages: Record<string, { title: string; body: string; type: NotificationType }> = {
             [OrderStatus.PICKED_UP]: {
-                title: "Order Picked Up! 📦",
-                body: `Your order #${order.orderNumber} has been picked up from the merchant and is on the way!`,
+                title: isConcierge ? "Collected from the store" : "Order Picked Up! 📦",
+                body: isConcierge
+                    ? `Order #${order.orderNumber} has been collected and is on its way.${dropBy ? ` With you by ${dropBy}.` : ""}`
+                    : `Your order #${order.orderNumber} has been picked up from the merchant and is on the way!`,
                 type: NotificationType.ORDER_PICKED_UP,
             },
             [OrderStatus.IN_TRANSIT]: {
-                title: "Order On The Way! 🚗",
-                body: `Your order #${order.orderNumber} is on its way to you!`,
+                title: "On the way",
+                body: isConcierge && dropBy
+                    ? `Order #${order.orderNumber} is on its way, with you by ${dropBy}.`
+                    : `Your order #${order.orderNumber} is on its way to you!`,
                 type: NotificationType.ORDER_IN_TRANSIT,
             },
             [OrderStatus.DELIVERED]: {

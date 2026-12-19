@@ -5,7 +5,8 @@ import { OrderStatusHistory } from "../models/order-status-history";
 import { Cart } from "../models/cart";
 import { CartItem } from "../models/cart-item";
 import { Product } from "../models/product";
-import { computeRequiredVehicleTier } from "../utils/vehicle-tier";
+import { computeRequiredVehicleTier, tierRank } from "../utils/vehicle-tier";
+import { assessConciergeCapacity, type CapacityVerdict } from "../config/concierge-capacity";
 import { User } from "../models/user";
 import { PlatformSettings } from "../models/platform-settings";
 import { MerchantProfile, FulfillmentType } from "../models/merchant-profile";
@@ -22,7 +23,7 @@ import { NotificationType } from "../models/notification";
 import { PaymentRecordStatus } from "../models/payment";
 import { redis } from "../utils/redis";
 import { createServiceLogger } from "../utils/logger";
-import { conciergeService } from "./concierge-service";
+import { conciergeService, formatWindowRange } from "./concierge-service";
 import { orderEventsTotal, cartEventsTotal } from "../utils/metrics";
 import { formatCurrency, currencyForCountry, processingFeeFor } from "../utils/currency";
 import { isAfricanCountry } from "./payment/payment-provider-registry";
@@ -62,6 +63,11 @@ export interface OrderQuoteResult {
     estimatedDeliveryMin: number | null;
     promoApplied: boolean;
     promoCodeId: string | null;
+    /**
+     * Whether this basket fits in a car. Null for an ordinary merchant, where
+     * the measured dimensions already answer it.
+     */
+    capacity: CapacityVerdict | null;
 }
 
 export interface CheckoutInput {
@@ -288,6 +294,17 @@ export class OrderService {
             estimatedDeliveryMin,
             promoApplied,
             promoCodeId,
+            // Said here as well as at checkout, so the basket screen can warn
+            // about a load before the customer reaches the payment sheet and
+            // the two can never disagree about what fits.
+            capacity: isConciergeStore
+                ? assessConciergeCapacity(
+                    cart.items.map((item) => ({
+                        name: item.product?.name ?? null,
+                        quantity: item.quantity,
+                    })),
+                )
+                : null,
         };
     }
 
@@ -486,6 +503,26 @@ export class OrderService {
                 })))
                 : null;
 
+            // A scraped catalogue carries no dimensions, so the measurement
+            // above answers CAR for everything from a coffee to a month of
+            // groceries. Counting units and spotting the things that come in
+            // sacks is the only signal there is.
+            const capacity = isConcierge
+                ? assessConciergeCapacity(
+                    cart.items.map((item) => ({
+                        name: item.product?.name ?? null,
+                        quantity: item.quantity,
+                    })),
+                )
+                : null;
+            if (capacity?.tooLarge) {
+                throw new Error(capacity.notice!);
+            }
+            const dispatchTier =
+                capacity?.requiredTier && tierRank(capacity.requiredTier) > tierRank(requiredVehicleTier)
+                    ? capacity.requiredTier
+                    : requiredVehicleTier;
+
             const order = this.orderRepo.create({
                 orderNumber,
                 customerId: userId,
@@ -509,7 +546,7 @@ export class OrderService {
                 deliveryAddress: input.deliveryAddress || null,
                 deliveryLat: input.deliveryLat || null,
                 deliveryLng: input.deliveryLng || null,
-                requiredVehicleTier,
+                requiredVehicleTier: dispatchTier,
                 pickupCode,
                 deliveryCode,
                 requireDeliveryCode,
@@ -1128,8 +1165,40 @@ export class OrderService {
         // is no merchant to tell. The customer still gets their codes.
         if (!isConcierge) {
             await this.notifyOrderPlaced(order, order.merchantId, order.orderNumber, Number(order.totalAmount), order.currency, order.items?.length || 1, order.deliveryType);
+        } else {
+            // Milestone one of three. A concierge customer hears nothing at all
+            // between paying and a driver appearing, which is an hour or more
+            // of silence after we have taken their money, so the window they
+            // chose is read back to them the moment the payment lands.
+            await this.notifyConciergeConfirmed(order);
         }
         await this.sendOrderCodesNotification(order);
+    }
+
+    /**
+     * "We have your order and here is when it arrives."
+     *
+     * Separate from notifyOrderPlaced because that one tells a merchant their
+     * tablet has something on it, and there is no merchant here. This one is
+     * for the customer, and the only thing they want to know is the window.
+     */
+    private async notifyConciergeConfirmed(order: Order): Promise<void> {
+        const window = formatWindowRange(order.deliveryWindowStart, order.deliveryWindowEnd);
+        await this.notificationService.notify(
+            order.customerId,
+            NotificationType.ORDER_PLACED,
+            "Order confirmed",
+            window
+                ? `We are buying order #${order.orderNumber} now. It arrives between ${window}.`
+                : `We are buying order #${order.orderNumber} now and will be in touch shortly.`,
+            {
+                orderId: order.id,
+                orderNumber: order.orderNumber,
+                status: order.status,
+                deliveryWindowStart: order.deliveryWindowStart,
+                deliveryWindowEnd: order.deliveryWindowEnd,
+            },
+        );
     }
 
     // ── Helpers ──────────────────────────────────────────────────────

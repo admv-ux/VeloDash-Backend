@@ -5,6 +5,11 @@ import { catalogueImportService } from "../services/catalogue-import-service";
 import { createServiceLogger } from "../utils/logger";
 import { MAX_DISPATCH_BOOST } from "../services/concierge-service";
 import {
+    hasTemperatureSensitiveItems,
+    minutesUntilPlaceHotOrder,
+    HOT_FOOD_PLACE_BEFORE_MINUTES,
+} from "../config/temperature-sensitive";
+import {
     CONCIERGE_CHAINS,
     ConciergeTier,
     TIER_LEAD_MINUTES,
@@ -48,6 +53,16 @@ function card(o: any) {
         conciergeStoreTotalPaid:
             o.conciergeStoreTotalPaid === null ? null : Number(o.conciergeStoreTotalPaid),
         partialRefundTotal: Number(o.partialRefundTotal || 0),
+        conciergeStaffNote: o.conciergeStaffNote,
+        // Hot food and anything frozen cannot sit in a boot. Worked out from
+        // the shelf each item came from, so the desk sees it on the card.
+        hasTemperatureSensitive: hasTemperatureSensitiveItems(o),
+        // Fast food bought an hour early arrives cold, so the desk is told to
+        // wait rather than left to work it out from the window.
+        holdForMinutes:
+            o.merchant?.merchantProfile?.conciergeTier === ConciergeTier.FAST_FOOD
+                ? minutesUntilPlaceHotOrder(o.deliveryWindowStart)
+                : null,
         substitutionPreference: o.substitutionPreference,
         substitutionNote: o.substitutionNote,
         conciergeUnclaimedAlertAt: o.conciergeUnclaimedAlertAt,
@@ -90,6 +105,7 @@ export class ConciergeController {
                 unclaimed: unclaimed.map(card),
                 storeDelays: storeDelays.map(card),
                 maxDispatchBoost: MAX_DISPATCH_BOOST,
+                hotFoodPlaceBeforeMinutes: HOT_FOOD_PLACE_BEFORE_MINUTES,
                 total: orders.length,
             });
         } catch (error) {
@@ -128,6 +144,25 @@ export class ConciergeController {
                 return res.status(400).json({ message });
             }
             log.error("Error pausing a concierge store", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /** The desk's own note, kept off the customer's screen. */
+    setStaffNote = async (req: AuthRequest, res: Response) => {
+        try {
+            const order = await conciergeService.setStaffNote(
+                req.params.id,
+                typeof req.body.note === "string" ? req.body.note : null,
+                req.user?.id ?? null,
+            );
+            return res.json({ message: "Note saved", note: order.conciergeStaffNote });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (message.includes("not found") || message.includes("not a concierge")) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error saving a concierge staff note", { error: message });
             return res.status(500).json({ message: "Internal server error" });
         }
     };

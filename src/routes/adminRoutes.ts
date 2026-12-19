@@ -1768,6 +1768,8 @@ router.get("/concierge/chains", adminRole, conciergeController.chains);
 router.post("/concierge/orders/:id/boost", adminRole, conciergeController.boostDispatch);
 // The store was out of something and the customer asked for a refund, not a swap.
 router.post("/concierge/orders/:id/refund-part", adminRole, conciergeController.refundPart);
+// What the person handling this order needs the next person to know.
+router.post("/concierge/orders/:id/note", adminRole, conciergeController.setStaffNote);
 router.post("/concierge/stores", adminRole, conciergeController.provisionStore);
 // Holidays, a chain that stopped doing pickup, a zip with no drivers this week.
 router.post("/concierge/stores/:id/pause", adminRole, conciergeController.setPause);

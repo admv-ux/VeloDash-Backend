@@ -165,6 +165,7 @@ describe("normaliseApifyRows", () => {
             price: 0.69,
             description: null,
             imageUrl: "https://x/banana.jpg",
+            stock: null,
             category: "Produce",
             inStock: true,
         }]);
@@ -179,9 +180,21 @@ describe("normaliseApifyRows", () => {
 
     it("takes the first image when the actor gives an array", () => {
         const { products } = normaliseApifyRows([
-            { id: "a", name: "Bread", price: 2, images: ["one.jpg", "two.jpg"] },
+            {
+                id: "a", name: "Bread", price: 2,
+                images: ["https://cdn.x/one.jpg", "https://cdn.x/two.jpg"],
+            },
         ]);
-        expect(products[0].imageUrl).toBe("one.jpg");
+        expect(products[0].imageUrl).toBe("https://cdn.x/one.jpg");
+    });
+
+    it("ignores an image field that is a page rather than a picture", () => {
+        // A relative name or a bare domain cannot be rendered by the app, so
+        // storing it only buys a grey box with no stated reason.
+        const { products } = normaliseApifyRows([
+            { id: "a", name: "Bread", price: 2, images: ["one.jpg"], image: "https://cvs.com" },
+        ]);
+        expect(products[0].imageUrl).toBeNull();
     });
 
     it("unwraps the items envelope", () => {

@@ -4,6 +4,7 @@ import { Order, OrderStatus, OrderPaymentStatus, OrderCancelledBy, DeliveryType 
 import { OrderStatusHistory } from "../models/order-status-history";
 import { Product } from "../models/product";
 import { FulfillmentType, MerchantProfile, MerchantVerificationStatus } from "../models/merchant-profile";
+import { ConciergeTier, chainBySlug } from "../config/concierge-chains";
 import { MerchantStats } from "../models/merchant-stats";
 import { PlatformSettings } from "../models/platform-settings";
 import { User, UserStatus } from "../models/user";
@@ -1415,6 +1416,8 @@ export class AdminService {
             "storeZipCode",
             "storePickupAddress",
             "conciergePrepMinutes",
+            "conciergeTier",
+            "conciergeChainSlug",
         ];
 
         if (
@@ -1436,12 +1439,34 @@ export class AdminService {
             throw new Error("A concierge pickup store needs a store zip code");
         }
 
-        if (data.conciergePrepMinutes !== undefined) {
+        // Null is a real choice here, not a missing value: it hands the store
+        // back to its tier's lead time after someone has overridden it.
+        if (data.conciergePrepMinutes !== undefined && data.conciergePrepMinutes !== null) {
             const minutes = Number(data.conciergePrepMinutes);
             if (!Number.isFinite(minutes) || minutes < 0 || minutes > 1440) {
                 throw new Error("conciergePrepMinutes must be between 0 and 1440");
             }
             data.conciergePrepMinutes = minutes;
+        }
+
+        if (data.conciergeTier !== undefined && data.conciergeTier !== null) {
+            if (!Object.values(ConciergeTier).includes(data.conciergeTier)) {
+                throw new Error(
+                    `conciergeTier must be one of: ${Object.values(ConciergeTier).join(", ")}`,
+                );
+            }
+        }
+
+        // An unknown slug would leave the store pointing at a chain that does
+        // not exist, and nothing downstream would be able to tell why its
+        // pickup rules were missing.
+        if (data.conciergeChainSlug !== undefined && data.conciergeChainSlug !== null) {
+            const chain = chainBySlug(data.conciergeChainSlug);
+            if (!chain) throw new Error(`Unknown concierge chain: ${data.conciergeChainSlug}`);
+            data.conciergeChainSlug = chain.slug;
+            // The chain knows its own shelf, so an unstated tier follows it
+            // rather than being left for someone to set a second time.
+            if (data.conciergeTier === undefined) data.conciergeTier = chain.tier;
         }
 
         for (const field of allowedFields) {

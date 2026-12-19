@@ -1763,6 +1763,8 @@ router.put("/concierge/contact", adminRole, conciergeController.setContact);
 
 // Scraped store catalogues, already normalised. Idempotent per item: a
 // re-import refreshes prices rather than duplicating the shelf.
+router.get("/concierge/chains", adminRole, conciergeController.chains);
+router.post("/concierge/stores", adminRole, conciergeController.provisionStore);
 router.post("/concierge/import", adminRole, conciergeController.importCatalogue);
 
 // Standing Apify feeds, so a shelf does not go stale between hand imports.

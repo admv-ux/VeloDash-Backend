@@ -1,6 +1,19 @@
 import { AppDataSource } from "../db/data-source";
 import { Order, OrderStatus } from "../models/order";
 import { MerchantProfile, FulfillmentType } from "../models/merchant-profile";
+import {
+    TIER_LEAD_MINUTES,
+    ConciergeTier,
+    PickupSupport,
+    chainBySlug,
+    normaliseZip,
+    isLaunchZip,
+} from "../config/concierge-chains";
+import { MerchantVerificationStatus } from "../models/merchant-profile";
+import { User, UserStatus } from "../models/user";
+import { Role, RoleType } from "../models/role";
+import { UserRole, RoleStatus } from "../models/user-role";
+import { v4 as uuidv4 } from "uuid";
 import { OrderStatusHistory } from "../models/order-status-history";
 import { PlatformSettings } from "../models/platform-settings";
 import { createServiceLogger } from "../utils/logger";
@@ -142,11 +155,59 @@ export function isWindowAcceptable(
     return Math.abs(lengthMinutes - WINDOW_LENGTH_MINUTES) < 1;
 }
 
+/**
+ * How far ahead this store's earliest window may open.
+ *
+ * A figure on the store wins, because an operator who typed one knows
+ * something about that branch. Otherwise the shelf decides: hot food needs
+ * less notice than a trolley of groceries someone has to pick.
+ *
+ * Takes the profile rather than the minutes so the caller cannot accidentally
+ * pass the raw column and lose the tier fallback, which is the whole point.
+ */
+export function leadMinutesFor(
+    profile: Pick<MerchantProfile, "conciergePrepMinutes" | "conciergeTier"> | null | undefined,
+): number {
+    const own = profile?.conciergePrepMinutes;
+    if (typeof own === "number" && Number.isFinite(own) && own >= 0) return own;
+    const tier = profile?.conciergeTier;
+    if (tier && TIER_LEAD_MINUTES[tier] !== undefined) return TIER_LEAD_MINUTES[tier];
+    return DEFAULT_PREP_MINUTES;
+}
+
+/**
+ * What a concierge store calls itself on the merchant side. Matches the
+ * business types a real merchant can sign up as, so these stores sort and
+ * filter alongside everything else rather than forming a fourth kind.
+ */
+/**
+ * A deterministic address for a store's own account.
+ *
+ * Ours, never a real person's, and distinct per branch: two Walmarts in one
+ * zip would otherwise collide on the same address and the second would fail
+ * to save.
+ */
+function branchEmail(slug: string, zip: string, branch: string | null): string {
+    const suffix = branch
+        ? `-${branch.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`
+        : "";
+    return `store+${slug}-${zip}${suffix}@shopvelodash.com`;
+}
+
+const BUSINESS_CATEGORY_BY_TIER: Record<ConciergeTier, string> = {
+    [ConciergeTier.GROCERY_RETAIL]: "Grocery Store",
+    [ConciergeTier.FAST_FOOD]: "Restaurant",
+    [ConciergeTier.PHARMACY_OTC]: "Pharmacy",
+};
+
 export class ConciergeService {
     private orderRepo = AppDataSource.getRepository(Order);
     private merchantProfileRepo = AppDataSource.getRepository(MerchantProfile);
     private historyRepo = AppDataSource.getRepository(OrderStatusHistory);
     private settingsRepo = AppDataSource.getRepository(PlatformSettings);
+    private userRepo = AppDataSource.getRepository(User);
+    private roleRepo = AppDataSource.getRepository(Role);
+    private userRoleRepo = AppDataSource.getRepository(UserRole);
 
     /** Is this store one we buy from rather than one that sells through us? */
     async isConciergeStore(merchantUserId: string): Promise<boolean> {
@@ -156,6 +217,127 @@ export class ConciergeService {
         return profile?.fulfillmentType === FulfillmentType.CONCIERGE_PICKUP;
     }
 
+    /**
+     * The storefront a chain's catalogue is imported into.
+     *
+     * One store per chain per zip, because that is the unit a price belongs
+     * to: a Walmart in Brentwood and a Walmart in Hollywood are different
+     * shelves at different prices, and an import has to land on exactly one
+     * of them. Calling this twice for the same pair returns the first store
+     * rather than making a second, so a re-run during setup is harmless.
+     */
+    async provisionStore(input: {
+        chainSlug: string;
+        zip: string;
+        address?: string | null;
+        /**
+         * Which branch, when a zip holds more than one. A single zip often
+         * has three or four of the same chain, and they are different shops
+         * with different shelves, so the name has to tell them apart or an
+         * import lands on whichever one was made first.
+         */
+        branch?: string | null;
+    }): Promise<{
+        created: boolean;
+        merchantId: string;
+        businessName: string;
+        tier: ConciergeTier;
+        inLaunchArea: boolean;
+    }> {
+        const chain = chainBySlug(input.chainSlug);
+        if (!chain) throw new Error(`Unknown concierge chain: ${input.chainSlug}`);
+
+        const zip = normaliseZip(input.zip);
+        if (!zip) throw new Error("A five digit store zip code is required");
+
+        // A chain with no online ordering cannot be served at all yet: an
+        // order placed against it could never be bought. Better to refuse the
+        // store than to let a catalogue appear that takes orders we cannot
+        // fulfil.
+        if (chain.pickupSupport === PickupSupport.NONE) {
+            throw new Error(
+                `${chain.name} has no online pickup, so it cannot be served yet`,
+            );
+        }
+
+        const branch = input.branch?.trim() || null;
+        const businessName = branch
+            ? `${chain.name} - ${zip} (${branch})`
+            : `${chain.name} - ${zip}`;
+
+        // Matched on the full name, so a second Walmart in the same zip is a
+        // new store rather than a silent no-op on the first one.
+        const existing = await this.merchantProfileRepo.findOne({
+            where: { conciergeChainSlug: chain.slug, storeZipCode: zip, businessName },
+        });
+        if (existing) {
+            return {
+                created: false,
+                merchantId: existing.userId,
+                businessName: existing.businessName,
+                tier: existing.conciergeTier ?? chain.tier,
+                inLaunchArea: isLaunchZip(zip),
+            };
+        }
+
+        const userId = uuidv4();
+        const user = this.userRepo.create({
+            id: userId,
+            // Deterministic and ours, so the store never collides with a real
+            // person's account and a re-provision is recognisable.
+            email: branchEmail(chain.slug, zip, branch),
+            status: UserStatus.ACTIVE,
+        });
+        await this.userRepo.save(user);
+
+        const profile = this.merchantProfileRepo.create({
+            userId,
+            businessName,
+            businessEmail: user.email,
+            category: BUSINESS_CATEGORY_BY_TIER[chain.tier],
+            // We are the ones buying here, so there is no application to
+            // approve. Left pending, the catalogue imports and never shows.
+            status: MerchantVerificationStatus.APPROVED,
+            address: input.address?.trim() || businessName,
+            fulfillmentType: FulfillmentType.CONCIERGE_PICKUP,
+            storeZipCode: zip,
+            storePickupAddress: input.address?.trim() || null,
+            conciergeTier: chain.tier,
+            conciergeChainSlug: chain.slug,
+            // Left null on purpose: the tier's lead time applies until
+            // someone who knows this branch overrides it.
+            conciergePrepMinutes: null,
+            isOpen: true,
+        });
+        await this.merchantProfileRepo.save(profile);
+
+        const role = await this.roleRepo.findOne({ where: { name: RoleType.MERCHANT } });
+        if (role) {
+            await this.userRoleRepo.save(
+                this.userRoleRepo.create({
+                    userId,
+                    roleId: role.id,
+                    status: RoleStatus.APPROVED,
+                }),
+            );
+        }
+
+        log.info("Provisioned a concierge store", {
+            chain: chain.slug,
+            zip,
+            merchantId: userId,
+            inLaunchArea: isLaunchZip(zip),
+        });
+
+        return {
+            created: true,
+            merchantId: userId,
+            businessName,
+            tier: chain.tier,
+            inLaunchArea: isLaunchZip(zip),
+        };
+    }
+
     async getStoreProfile(merchantUserId: string): Promise<MerchantProfile | null> {
         return this.merchantProfileRepo.findOne({ where: { userId: merchantUserId } });
     }
@@ -163,11 +345,7 @@ export class ConciergeService {
     /** The windows to show at checkout for this store. */
     async windowsForStore(merchantUserId: string, now: Date = new Date()): Promise<DeliveryWindow[]> {
         const profile = await this.getStoreProfile(merchantUserId);
-        return buildDeliveryWindows(
-            now,
-            profile?.conciergePrepMinutes ?? DEFAULT_PREP_MINUTES,
-            profile?.timezone,
-        );
+        return buildDeliveryWindows(now, leadMinutesFor(profile), profile?.timezone);
     }
 
     /** Everything waiting on our team, oldest first. */

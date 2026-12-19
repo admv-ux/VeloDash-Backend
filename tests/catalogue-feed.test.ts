@@ -184,7 +184,7 @@ describe("CatalogueFeedService.handleWebhook", () => {
         jest.spyOn(svc, "fetchDataset").mockResolvedValue(rows);
         const importSpy = jest
             .spyOn(catalogueImportService, "importStore")
-            .mockResolvedValue({ storeId: "store-1", created: 1, updated: 0, skipped: [], priceBufferPercent: 7 });
+            .mockResolvedValue({ storeId: "store-1", created: 1, updated: 0, skipped: [], priceBufferPercent: 7, restrictedSkipped: 0, imagesIgnored: 0 });
 
         const out = await svc.handleWebhook("feed-1", SECRET, succeeded());
 
@@ -206,7 +206,7 @@ describe("CatalogueFeedService.handleWebhook", () => {
         jest.spyOn(svc, "fetchDataset").mockResolvedValue([]);
         const importSpy = jest
             .spyOn(catalogueImportService, "importStore")
-            .mockResolvedValue({ storeId: "store-1", created: 0, updated: 0, skipped: [], priceBufferPercent: 7 });
+            .mockResolvedValue({ storeId: "store-1", created: 0, updated: 0, skipped: [], priceBufferPercent: 7, restrictedSkipped: 0, imagesIgnored: 0 });
         await svc.handleWebhook("feed-1", SECRET, succeeded());
         expect(importSpy.mock.calls[0][0].dryRun).toBeUndefined();
     });
@@ -218,7 +218,7 @@ describe("CatalogueFeedService.handleWebhook", () => {
         jest.spyOn(catalogueImportService, "importStore").mockResolvedValue({
             storeId: "store-1", created: 12, updated: 3,
             skipped: [{ externalId: "row 4", reason: "no readable price" }],
-            priceBufferPercent: 7,
+            priceBufferPercent: 7, restrictedSkipped: 0, imagesIgnored: 0,
         });
 
         await svc.handleWebhook("feed-1", SECRET, succeeded());

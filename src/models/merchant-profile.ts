@@ -1,6 +1,7 @@
 import { Entity, PrimaryGeneratedColumn, Column, OneToOne, JoinColumn, CreateDateColumn, UpdateDateColumn, ManyToOne, Index } from "typeorm";
 import { User } from "./user";
 import { Identification } from "./identification";
+import { ConciergeTier } from "../config/concierge-chains";
 
 /**
  * How an order placed with this store actually gets bought.
@@ -165,11 +166,32 @@ export class MerchantProfile {
     storePickupAddress: string | null;
 
     /**
+     * Which of the three concierge shelves this store sits on. Decides the
+     * lead time, the closing buffer and how the queue is filtered.
+     */
+    @Column({ type: "enum", enum: ConciergeTier, nullable: true })
+    @Index()
+    conciergeTier: ConciergeTier | null;
+
+    /**
+     * Which chain in `concierge-chains.ts` this store belongs to. Held by
+     * slug rather than by name so a store survives a chain being renamed.
+     */
+    @Column({ type: "varchar", length: 60, nullable: true })
+    @Index()
+    conciergeChainSlug: string | null;
+
+    /**
      * How long after the order is placed the store usually has it packed.
      * Feeds the earliest delivery window we are willing to offer.
+     *
+     * Null means "whatever the tier says". The two have to stay tellable
+     * apart: if this defaulted to a number, every fast-food store would
+     * silently inherit the grocery lead time and offer windows an hour later
+     * than it could actually serve.
      */
-    @Column({ type: "int", default: 90 })
-    conciergePrepMinutes: number;
+    @Column({ type: "int", nullable: true })
+    conciergePrepMinutes: number | null;
 
     @CreateDateColumn()
     createdAt: Date;

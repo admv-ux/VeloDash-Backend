@@ -3,6 +3,12 @@ import { AuthRequest } from "../middleware/role-middleware";
 import { conciergeService } from "../services/concierge-service";
 import { catalogueImportService } from "../services/catalogue-import-service";
 import { createServiceLogger } from "../utils/logger";
+import {
+    CONCIERGE_CHAINS,
+    ConciergeTier,
+    TIER_LEAD_MINUTES,
+    LAUNCH_AREAS,
+} from "../config/concierge-chains";
 
 const log = createServiceLogger("ConciergeController");
 
@@ -146,6 +152,47 @@ export class ConciergeController {
      * whatever an actor emits is reshaped outside, so a change at a store's
      * end breaks an import run rather than this endpoint.
      */
+    /** The chains we can buy from, for the store-creation dropdown. */
+    chains = async (_req: AuthRequest, res: Response) => {
+        return res.json({
+            chains: CONCIERGE_CHAINS.map((c) => ({
+                ...c,
+                leadMinutes: TIER_LEAD_MINUTES[c.tier],
+            })),
+            tiers: Object.values(ConciergeTier),
+            launchAreas: LAUNCH_AREAS,
+        });
+    };
+
+    /** Create (or find) the storefront a chain's catalogue imports into. */
+    provisionStore = async (req: AuthRequest, res: Response) => {
+        try {
+            const result = await conciergeService.provisionStore({
+                chainSlug: req.body.chainSlug,
+                zip: req.body.zip,
+                address: req.body.address,
+                branch: req.body.branch,
+            });
+            return res.json({
+                message: result.created
+                    ? `Created ${result.businessName}`
+                    : `${result.businessName} already exists`,
+                ...result,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("Unknown concierge chain") ||
+                message.includes("zip code is required") ||
+                message.includes("cannot be served")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error provisioning a concierge store", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
     importCatalogue = async (req: AuthRequest, res: Response) => {
         try {
             const result = await catalogueImportService.importStore({
@@ -157,6 +204,7 @@ export class ConciergeController {
                 products: req.body.products,
                 rows: req.body.rows,
                 dryRun: req.body.dryRun === true,
+                excludeRestricted: req.body.excludeRestricted !== false,
             });
             return res.json({
                 message: result.dryRun ? "Dry run only, nothing saved" : "Catalogue imported",

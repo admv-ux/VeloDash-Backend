@@ -22,6 +22,7 @@ import { ServiceBookingStatus } from "../models/service-booking";
 import { Identification, IdentificationStatus } from "../models/identification";
 import { NotificationService } from "../services/notification-service";
 import { NotificationType } from "../models/notification";
+import { leadMinutesFor } from "../services/concierge-service";
 import crypto from "crypto";
 
 const log = createServiceLogger("AdminController");
@@ -112,6 +113,9 @@ export class AdminController {
                 storeZipCode: m.storeZipCode,
                 storePickupAddress: m.storePickupAddress,
                 conciergePrepMinutes: m.conciergePrepMinutes,
+                conciergeTier: m.conciergeTier,
+                conciergeChainSlug: m.conciergeChainSlug,
+                conciergeLeadMinutes: leadMinutesFor(m),
             })));
         } catch (error) {
             log.error("Error fetching merchants:", error);
@@ -144,6 +148,9 @@ export class AdminController {
                 storeZipCode: merchant.storeZipCode,
                 storePickupAddress: merchant.storePickupAddress,
                 conciergePrepMinutes: merchant.conciergePrepMinutes,
+                conciergeTier: merchant.conciergeTier,
+                conciergeChainSlug: merchant.conciergeChainSlug,
+                conciergeLeadMinutes: leadMinutesFor(merchant),
             });
         } catch (error) {
             log.error("Error fetching merchant by ID:", error);

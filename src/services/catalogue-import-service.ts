@@ -2,6 +2,7 @@ import { AppDataSource } from "../db/data-source";
 import { Product } from "../models/product";
 import { MerchantProfile, FulfillmentType, MerchantVerificationStatus } from "../models/merchant-profile";
 import { createServiceLogger } from "../utils/logger";
+import { restrictedReason } from "../config/restricted-items";
 
 const log = createServiceLogger("CatalogueImport");
 
@@ -29,6 +30,8 @@ export interface ScrapedProduct {
     imageUrl?: string | null;
     category?: string | null;
     inStock?: boolean;
+    /** A real count, when the export carried one. Usually it does not. */
+    stock?: number | null;
 }
 
 export interface ImportStoreInput {
@@ -57,6 +60,13 @@ export interface ImportStoreInput {
      * before it reaches the catalogue rather than after.
      */
     dryRun?: boolean;
+    /**
+     * Drop alcohol, tobacco, lottery and anything needing a pharmacist or an
+     * ID check. On unless the caller says otherwise: a full CVS or Walmart
+     * export carries all of them, and the cost of letting one through is a
+     * driver refused at the counter holding a paid order.
+     */
+    excludeRestricted?: boolean;
 }
 
 export interface ImportResult {
@@ -64,6 +74,10 @@ export interface ImportResult {
     created: number;
     updated: number;
     skipped: Array<{ externalId: string; reason: string }>;
+    /** How many of the skips were restricted goods rather than bad rows. */
+    restrictedSkipped: number;
+    /** Image fields that did not point at an image file, so were not stored. */
+    imagesIgnored: number;
     priceBufferPercent: number;
     dryRun?: boolean;
     /**
@@ -82,6 +96,82 @@ export const DEFAULT_PRICE_BUFFER_PERCENT = 7;
  * The brief asks for 100-200 per store to start with.
  */
 export const MAX_PRODUCTS_PER_IMPORT = 500;
+
+/**
+ * What a concierge item's stock count is set to when the scrape says it is
+ * on the shelf.
+ *
+ * We do not know how many a store has, and we never will: the shelf is the
+ * stock and we find out when we try to buy it. The count used to be zero to
+ * say "not tracked", but every screen that shows a product reads zero as
+ * "none left", so the items imported and then looked sold out. A number well
+ * above any real basket says "available" to all of them without pretending
+ * to a figure we do not have. Nothing shows the count for these stores.
+ */
+export const CONCIERGE_STOCK_UNITS = 50;
+
+/**
+ * The stock count to save for a scraped item.
+ *
+ * In order of what we actually know:
+ *   a real count from the export, when there is one, is the truth;
+ *   an explicit "not available" means none, which hides it;
+ *   otherwise it is on the shelf, and the default stands in for a number
+ *   nobody can know without walking the aisle.
+ *
+ * The last case is the common one, and it is why this exists: defaulting to
+ * zero imported thousands of items that were all immediately unorderable.
+ */
+export function stockForImport(raw: { stock?: number | null; inStock?: boolean }): number {
+    if (typeof raw.stock === "number" && raw.stock > 0) return Math.floor(raw.stock);
+    if (raw.inStock === false) return 0;
+    // An explicit zero count with nothing saying it is unavailable is still
+    // out of stock: the export knew the number and the number was none.
+    if (raw.stock === 0) return 0;
+    return CONCIERGE_STOCK_UNITS;
+}
+
+/** An image file, rather than a page that happens to have pictures on it. */
+const IMAGE_PATH = /\.(jpe?g|png|webp|gif|avif)$/i;
+const IMAGE_QUERY = /(^|&)(format|fm|ext)=(jpe?g|png|webp|avif)(&|$)/i;
+
+/**
+ * The image URL, if it actually points at an image.
+ *
+ * A scrape often carries the retailer's home page in an image field. Storing
+ * it gives a grey box on every card with nothing to say why, so it is
+ * dropped here and counted, which at least makes the reason visible on a dry
+ * run.
+ */
+export function pickImageUrl(row: Record<string, unknown>, keys: readonly string[]): string | null {
+    for (const key of keys) {
+        const value = row[key];
+        if (value === undefined || value === null || value === "") continue;
+        // An actor may hand back one URL or a gallery; both are tried in
+        // order, so a page link sitting in front of a real photo does not
+        // cost us the photo.
+        const candidates = Array.isArray(value) ? value : [value];
+        for (const candidate of candidates) {
+            const url = directImageUrl(candidate);
+            if (url) return url;
+        }
+    }
+    return null;
+}
+
+export function directImageUrl(raw: unknown): string | null {
+    if (typeof raw !== "string") return null;
+    const value = raw.trim();
+    if (!/^https?:\/\//i.test(value)) return null;
+    try {
+        const url = new URL(value);
+        if (IMAGE_PATH.test(url.pathname)) return value;
+        if (IMAGE_QUERY.test(url.search.replace(/^\?/, ""))) return value;
+        return null;
+    } catch {
+        return null;
+    }
+}
 
 /**
  * Shelf price plus the buffer, rounded up to the next .99.
@@ -140,9 +230,17 @@ const FIELD_ALIASES = {
     name: ["name", "title", "productName", "itemName", "product_name"],
     price: ["price", "currentPrice", "salePrice", "amount", "priceValue", "final_price"],
     description: ["description", "desc", "details", "subtitle"],
-    imageUrl: ["imageUrl", "image", "thumbnail", "imageSrc", "image_url", "images"],
+    // Tried in this order, and the first that holds an actual image file
+    // wins. Order matters: an actor often carries both a usable CDN link and
+    // a link to the product page, and whichever is checked first decides
+    // whether the card has a picture on it.
+    imageUrl: [
+        "image", "imageUrl", "thumbnail", "images",
+        "imageSrc", "image_url", "thumbnailUrl", "mainImage", "photo",
+    ],
     category: ["category", "categoryName", "department", "aisle", "category_name"],
     inStock: ["inStock", "available", "isAvailable", "in_stock"],
+    stock: ["stock", "quantity", "inventory", "stockQuantity", "availableQuantity", "qty"],
 } as const;
 
 function pickField(row: Record<string, unknown>, keys: readonly string[]): unknown {
@@ -159,6 +257,14 @@ function pickField(row: Record<string, unknown>, keys: readonly string[]): unkno
  * Returns null rather than guessing: a price we cannot read is a rejected
  * item, because the alternative is listing something at the wrong money.
  */
+/** A whole, non-negative count, or null when the export did not carry one. */
+export function parseCount(raw: unknown): number | null {
+    if (raw === undefined || raw === null || raw === "") return null;
+    const n = Number(typeof raw === "string" ? raw.replace(/[^0-9.-]/g, "") : raw);
+    if (!Number.isFinite(n) || n < 0) return null;
+    return Math.floor(n);
+}
+
 export function parsePrice(raw: unknown): number | null {
     if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
     if (raw && typeof raw === "object") {
@@ -230,8 +336,8 @@ export function normaliseApifyRows(input: unknown): NormaliseResult {
             return;
         }
 
-        let imageUrl = pickField(row, FIELD_ALIASES.imageUrl);
-        if (Array.isArray(imageUrl)) imageUrl = imageUrl[0];
+        const imageUrl = pickImageUrl(row, FIELD_ALIASES.imageUrl);
+        const stock = parseCount(pickField(row, FIELD_ALIASES.stock));
         const description = pickField(row, FIELD_ALIASES.description);
         const category = pickField(row, FIELD_ALIASES.category);
         const inStock = pickField(row, FIELD_ALIASES.inStock);
@@ -241,7 +347,8 @@ export function normaliseApifyRows(input: unknown): NormaliseResult {
             name: name.trim(),
             price,
             description: typeof description === "string" ? description : null,
-            imageUrl: typeof imageUrl === "string" ? imageUrl : null,
+            imageUrl,
+            stock,
             category: typeof category === "string" ? category : null,
             // Absent means on the shelf. Only an explicit false takes it off.
             inStock: inStock === undefined ? true : inStock !== false && inStock !== "false",
@@ -289,6 +396,28 @@ export class CatalogueImportService {
         if (products.length === 0) {
             throw new Error("No products to import");
         }
+
+        // Restricted goods go before anything else looks at them, and the
+        // reason travels with each one so the operator can see on a dry run
+        // exactly what the file would have listed. An all-restricted file is
+        // not an error: reporting what was dropped is the useful answer.
+        let restrictedSkipped = 0;
+        if (input.excludeRestricted !== false) {
+            const kept: ScrapedProduct[] = [];
+            for (const p of products) {
+                const reason = restrictedReason(p.name, p.category);
+                if (reason) {
+                    restrictedSkipped++;
+                    preRejected.push({
+                        externalId: p.externalId,
+                        reason: `restricted: ${reason}`,
+                    });
+                } else {
+                    kept.push(p);
+                }
+            }
+            products = kept;
+        }
         if (products.length > MAX_PRODUCTS_PER_IMPORT) {
             throw new Error(
                 `Too many products in one run (${products.length}). ` +
@@ -322,6 +451,8 @@ export class CatalogueImportService {
             created: 0,
             updated: 0,
             skipped: preRejected,
+            restrictedSkipped,
+            imagesIgnored: 0,
             priceBufferPercent: buffer,
             ...(input.dryRun ? { dryRun: true, sample: [] } : {}),
         };
@@ -354,6 +485,10 @@ export class CatalogueImportService {
             }
 
             const price = bufferedPrice(shelf, buffer);
+            // A field that held a page rather than a picture is dropped and
+            // counted, so a catalogue of grey boxes has a stated reason.
+            const image = directImageUrl(raw.imageUrl);
+            if (raw.imageUrl && !image) result.imagesIgnored++;
             const found = byExternalId.get(externalId);
 
             if (input.dryRun) {
@@ -378,7 +513,8 @@ export class CatalogueImportService {
                 // stopped carrying it. Deactivated rather than deleted, so a
                 // past order still resolves its product.
                 found.isActive = raw.inStock !== false;
-                if (raw.imageUrl) found.images = [raw.imageUrl];
+                found.stockQuantity = stockForImport(raw);
+                if (image) found.images = [image];
                 await this.productRepo.save(found);
                 result.updated++;
             } else {
@@ -390,11 +526,9 @@ export class CatalogueImportService {
                         category: normaliseCategory(raw.category),
                         price,
                         currency,
-                        // Stock is not tracked for these: the store's shelf is
-                        // the stock, and we find out when we try to buy it.
-                        stockQuantity: 0,
+                        stockQuantity: stockForImport(raw),
                         isActive: raw.inStock !== false,
-                        images: raw.imageUrl ? [raw.imageUrl] : [],
+                        images: image ? [image] : [],
                         // The external id rides in tags because that is where
                         // it can live without a schema change, and it is what
                         // makes a re-import an update.

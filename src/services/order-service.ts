@@ -22,7 +22,7 @@ import { NotificationType } from "../models/notification";
 import { PaymentRecordStatus } from "../models/payment";
 import { redis } from "../utils/redis";
 import { createServiceLogger } from "../utils/logger";
-import { conciergeService, isWindowAcceptable, DEFAULT_PREP_MINUTES } from "./concierge-service";
+import { conciergeService, isWindowAcceptable, leadMinutesFor } from "./concierge-service";
 import { orderEventsTotal, cartEventsTotal } from "../utils/metrics";
 import { formatCurrency, currencyForCountry, processingFeeFor } from "../utils/currency";
 import { isAfricanCountry } from "./payment/payment-provider-registry";
@@ -427,7 +427,7 @@ export class OrderService {
                     deliveryWindowStart,
                     deliveryWindowEnd,
                     new Date(),
-                    storeProfile?.conciergePrepMinutes ?? DEFAULT_PREP_MINUTES,
+                    leadMinutesFor(storeProfile),
                 );
                 if (!ok) {
                     throw new Error("That delivery window is no longer available. Please pick another.");

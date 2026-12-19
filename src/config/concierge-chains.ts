@@ -1,0 +1,276 @@
+/**
+ * The chains we buy from on a customer's behalf, and the facts about each one
+ * that change how an order is handled.
+ *
+ * None of these are partners. We hold an ordinary shopper account with each,
+ * place the order on their own site, and send a driver once the store says it
+ * is packed. That is why a chain's traits matter operationally: whether it
+ * can be ordered from online at all, whether the account needs a paid
+ * membership, and where its prices can be read from.
+ *
+ * Kept as data, not rows, because this is the list the platform is built to
+ * serve, not something an operator edits mid-shift. A store record points at
+ * one of these by slug.
+ */
+
+/** Which of the three shelves a chain sits on. Drives lead time and queue filters. */
+export enum ConciergeTier {
+    GROCERY_RETAIL = "grocery_retail",
+    FAST_FOOD = "fast_food",
+    PHARMACY_OTC = "pharmacy_otc",
+}
+
+/** Where this chain's prices and items can be read from. */
+export enum CatalogueSource {
+    /** The retailer's own site, which is also where we buy. Prices are exact. */
+    DIRECT = "direct",
+    /**
+     * Their public storefront on a delivery aggregator. Standardised and easy
+     * to read, but marked up over the store's own pickup price, so what is
+     * scraped here cannot be listed as-is.
+     */
+    AGGREGATOR = "aggregator",
+    /**
+     * Neither of the above carries a usable catalogue, so items come from a
+     * one-off import and need a buffer against local price drift.
+     */
+    STATIC = "static",
+}
+
+/** Whether an order can be placed online for collection at all. */
+export enum PickupSupport {
+    /** Native curbside or app pickup. The normal case. */
+    ONLINE = "online",
+    /** Some branches only, or only through a third party. Check the branch. */
+    LIMITED = "limited",
+    /** No online ordering. Cannot be served until in-store runners exist. */
+    NONE = "none",
+}
+
+export interface ConciergeChain {
+    slug: string;
+    name: string;
+    tier: ConciergeTier;
+    source: CatalogueSource;
+    pickupSupport: PickupSupport;
+    /** A paid club account we must hold to place an order at all. */
+    membershipRequired: boolean;
+}
+
+/**
+ * How long before the earliest window we are willing to open, per shelf.
+ *
+ * These are the slow end of the brief's ranges on purpose. The number is a
+ * promise to a customer, and the cost of being too eager is a driver standing
+ * at a counter where nothing is ready.
+ *
+ * Pharmacy is not in the brief's ranges. It sits between the two: an OTC
+ * basket is picked from a shelf like groceries, but it is a handful of items
+ * rather than a trolley.
+ */
+export const TIER_LEAD_MINUTES: Record<ConciergeTier, number> = {
+    [ConciergeTier.FAST_FOOD]: 45,
+    [ConciergeTier.GROCERY_RETAIL]: 90,
+    [ConciergeTier.PHARMACY_OTC]: 60,
+};
+
+/**
+ * How close to closing time a window may still open, per shelf.
+ *
+ * A store that shuts at nine cannot pack an order for a window opening at
+ * five to nine. Groceries need longer than hot food because the picking is
+ * done by staff before we arrive.
+ */
+export const TIER_CLOSING_BUFFER_MINUTES: Record<ConciergeTier, number> = {
+    [ConciergeTier.FAST_FOOD]: 45,
+    [ConciergeTier.GROCERY_RETAIL]: 60,
+    [ConciergeTier.PHARMACY_OTC]: 60,
+};
+
+/**
+ * Slugs are derived rather than written out so the name stays the single
+ * source of truth and the two cannot drift apart.
+ */
+export function chainSlug(name: string): string {
+    return name
+        .toLowerCase()
+        .replace(/['’]/g, "")
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "");
+}
+
+type ChainSeed = [
+    name: string,
+    source: CatalogueSource,
+    pickupSupport?: PickupSupport,
+    membershipRequired?: boolean,
+];
+
+function build(tier: ConciergeTier, seeds: ChainSeed[]): ConciergeChain[] {
+    return seeds.map(([name, source, pickupSupport, membershipRequired]) => ({
+        slug: chainSlug(name),
+        name,
+        tier,
+        source,
+        pickupSupport: pickupSupport ?? PickupSupport.ONLINE,
+        membershipRequired: membershipRequired ?? false,
+    }));
+}
+
+const D = CatalogueSource.DIRECT;
+const A = CatalogueSource.AGGREGATOR;
+const S = CatalogueSource.STATIC;
+const LIMITED = PickupSupport.LIMITED;
+const NONE = PickupSupport.NONE;
+
+/** Tier A: grocery, big-box and warehouse clubs. */
+const GROCERY: ConciergeChain[] = build(ConciergeTier.GROCERY_RETAIL, [
+    ["Walmart", D],
+    ["Costco", A, PickupSupport.ONLINE, true],
+    ["Kroger", D],
+    ["Albertsons", D],
+    ["Publix", D],
+    ["Target", D],
+    ["Sam's Club", A, PickupSupport.ONLINE, true],
+    ["Aldi", A, LIMITED],
+    ["H-E-B", D],
+    ["Safeway", D],
+    ["Trader Joe's", S, NONE],
+    ["Whole Foods Market", D],
+    ["BJ's Wholesale Club", A, PickupSupport.ONLINE, true],
+    ["Meijer", A],
+    ["Food Lion", A],
+    ["Stop & Shop", A],
+    ["Giant Food", A],
+    ["Hannaford", A],
+    ["Wegmans", A],
+    ["Hy-Vee", A],
+    ["Sprouts Farmers Market", A],
+    ["The Fresh Market", A],
+    ["WinCo Foods", S, NONE],
+    ["ShopRite", A],
+    ["Harris Teeter", A],
+    ["Ralphs", A],
+    ["Fred Meyer", A],
+    ["Fry's Food Stores", A],
+    ["King Soopers", A],
+    ["Winn-Dixie", A],
+    ["Save A Lot", A, LIMITED],
+    ["Grocery Outlet", A, LIMITED],
+    ["Piggly Wiggly", A],
+    ["Giant Eagle", A],
+    ["Lidl", A],
+]);
+
+/** Tier B: quick service restaurants. */
+const FAST_FOOD: ConciergeChain[] = build(ConciergeTier.FAST_FOOD, [
+    ["McDonald's", A],
+    ["Starbucks", A],
+    ["Chick-fil-A", A],
+    ["Taco Bell", A],
+    ["Dunkin'", A],
+    ["Wendy's", A],
+    ["Chipotle", A],
+    ["Burger King", A],
+    ["Domino's", A],
+    ["Subway", A],
+    ["Panda Express", A],
+    ["Panera", A],
+    ["Popeyes", A],
+    ["Raising Cane's", A],
+    ["Wingstop", A],
+    ["Sonic Drive-In", A],
+    ["Pizza Hut", A],
+    ["Dairy Queen", A],
+    ["KFC", A],
+    ["Whataburger", A],
+    ["Arby's", A],
+    ["Jersey Mike's", A],
+    ["Jack in the Box", A],
+    ["Culver's", A],
+    ["Papa Johns", A],
+    ["Little Caesars", A],
+    ["Zaxbys", A],
+    ["Jimmy John's", A],
+    ["In-N-Out Burger", S, NONE],
+    ["Five Guys", A],
+    ["Dutch Bros", A],
+]);
+
+/**
+ * Tier C: pharmacy and wellness, over-the-counter only.
+ *
+ * Walmart and Target appear here as well as under grocery because their
+ * pharmacy counters are a different aisle with different rules, and the brief
+ * asks for them broken out. Nothing requiring a prescription or an ID check
+ * is ever listed: see the age-restricted rules that govern ingestion.
+ */
+const PHARMACY: ConciergeChain[] = build(ConciergeTier.PHARMACY_OTC, [
+    ["CVS Pharmacy", A],
+    ["Walgreens", A],
+    ["Rite Aid", A],
+    ["Walmart Pharmacy", D],
+    ["Target CVS Health", D],
+    ["GNC", A],
+    ["The Vitamin Shoppe", A],
+]);
+
+export const CONCIERGE_CHAINS: ReadonlyArray<ConciergeChain> = [
+    ...GROCERY,
+    ...FAST_FOOD,
+    ...PHARMACY,
+];
+
+const BY_SLUG = new Map(CONCIERGE_CHAINS.map((c) => [c.slug, c]));
+
+export function chainBySlug(slug: string | null | undefined): ConciergeChain | null {
+    if (!slug) return null;
+    return BY_SLUG.get(String(slug).trim().toLowerCase()) ?? null;
+}
+
+export function chainsForTier(tier: ConciergeTier): ConciergeChain[] {
+    return CONCIERGE_CHAINS.filter((c) => c.tier === tier);
+}
+
+/** Chains that cannot currently be ordered from online, so cannot be served. */
+export function unservableChains(): ConciergeChain[] {
+    return CONCIERGE_CHAINS.filter((c) => c.pickupSupport === PickupSupport.NONE);
+}
+
+/**
+ * Where we have drivers today. A store outside these is not an error, it is
+ * simply somewhere we cannot yet promise a two hour window, so the list is
+ * expected to grow.
+ */
+export interface LaunchArea {
+    city: string;
+    state: string;
+    zips: string[];
+}
+
+export const LAUNCH_AREAS: ReadonlyArray<LaunchArea> = [
+    { city: "Los Angeles", state: "CA", zips: ["90015", "90028", "90024", "90049"] },
+    { city: "Houston", state: "TX", zips: ["77002", "77004", "77005", "77024"] },
+    { city: "Chicago", state: "IL", zips: ["60601", "60611", "60614", "60622"] },
+    { city: "New Jersey", state: "NJ", zips: ["07102", "07302", "08817", "08901"] },
+    { city: "Atlanta", state: "GA", zips: ["30303", "30305", "30308", "30309"] },
+];
+
+const LAUNCH_ZIPS = new Set(LAUNCH_AREAS.flatMap((a) => a.zips));
+
+/** Zip codes are compared as text: a leading zero is part of the code. */
+export function normaliseZip(zip: string | null | undefined): string | null {
+    const digits = String(zip ?? "").trim().split("-")[0];
+    return /^\d{5}$/.test(digits) ? digits : null;
+}
+
+export function isLaunchZip(zip: string | null | undefined): boolean {
+    const z = normaliseZip(zip);
+    return z !== null && LAUNCH_ZIPS.has(z);
+}
+
+export function launchAreaForZip(zip: string | null | undefined): LaunchArea | null {
+    const z = normaliseZip(zip);
+    if (!z) return null;
+    return LAUNCH_AREAS.find((a) => a.zips.includes(z)) ?? null;
+}

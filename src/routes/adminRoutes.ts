@@ -1764,6 +1764,8 @@ router.put("/concierge/contact", adminRole, conciergeController.setContact);
 // Scraped store catalogues, already normalised. Idempotent per item: a
 // re-import refreshes prices rather than duplicating the shelf.
 router.get("/concierge/chains", adminRole, conciergeController.chains);
+// Nobody took the job. Widen the search and raise the pay rather than refund.
+router.post("/concierge/orders/:id/boost", adminRole, conciergeController.boostDispatch);
 router.post("/concierge/stores", adminRole, conciergeController.provisionStore);
 router.post("/concierge/import", adminRole, conciergeController.importCatalogue);
 

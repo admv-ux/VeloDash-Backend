@@ -566,7 +566,12 @@ export class SettlementService {
         const totalCashCollected = Number(order.totalAmount);
         // Driver keeps their share of the delivery fee (default 75%)
         const driverDeliveryShare = Number(settings?.driverDeliveryFeeShare || 75) / 100;
-        const driverDeliveryEarnings = Math.round(deliveryFee * driverDeliveryShare * 100) / 100;
+        // A dispatch boost is paid to the driver in full. It is not part of what
+        // the customer was charged: it comes out of our own margin, which is the
+        // point of it, so it is added after the share is taken.
+        const driverDeliveryEarnings =
+            Math.round(deliveryFee * driverDeliveryShare * 100) / 100 +
+            Number(order.conciergeDispatchBoost || 0);
         const driverOwes = totalCashCollected - driverDeliveryEarnings;
 
         let driverDebited = false;
@@ -740,7 +745,12 @@ export class SettlementService {
 
         // Credit driver (their share of delivery fee - default 75%)
         const driverDeliveryShare = Number(settings?.driverDeliveryFeeShare || 75) / 100;
-        const driverDeliveryEarnings = Math.round(deliveryFee * driverDeliveryShare * 100) / 100;
+        // A dispatch boost is paid to the driver in full. It is not part of what
+        // the customer was charged: it comes out of our own margin, which is the
+        // point of it, so it is added after the share is taken.
+        const driverDeliveryEarnings =
+            Math.round(deliveryFee * driverDeliveryShare * 100) / 100 +
+            Number(order.conciergeDispatchBoost || 0);
 
         if (order.driverId && driverDeliveryEarnings > 0) {
             await this.walletService.credit(

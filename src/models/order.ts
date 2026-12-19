@@ -269,6 +269,37 @@ export class Order {
     @Column({ type: "timestamp", nullable: true })
     conciergeOrderedAt: Date | null;
 
+    /**
+     * When nobody had claimed the job long enough that we told the team.
+     *
+     * Set once, so the alert does not repeat every minute for the same order.
+     * The window is already running by this point: the shopping is bought and
+     * sitting on a shelf, so a job nobody takes is a refund, not a delay.
+     */
+    @Column({ type: "timestamp", nullable: true })
+    conciergeUnclaimedAlertAt: Date | null;
+
+    /**
+     * When the team widened the search and raised the pay to get it moved.
+     *
+     * Set, the job drops the local driver's head start and reaches the whole
+     * sorting area at once.
+     */
+    @Column({ type: "timestamp", nullable: true })
+    conciergeDispatchBoostedAt: Date | null;
+
+    /** Added to the driver's pay when the job was boosted. */
+    @Column({ type: "decimal", precision: 10, scale: 2, default: 0 })
+    conciergeDispatchBoost: number;
+
+    /** When a driver told us the store was not ready for them. */
+    @Column({ type: "timestamp", nullable: true })
+    conciergeStoreDelayReportedAt: Date | null;
+
+    /** What the driver said the store told them. */
+    @Column({ type: "text", nullable: true })
+    conciergeStoreDelayNote: string | null;
+
     // ── Status ──
     @Column({ type: "enum", enum: OrderStatus, default: OrderStatus.PENDING })
     @Index()

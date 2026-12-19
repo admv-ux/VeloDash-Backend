@@ -1,4 +1,5 @@
 import { AppDataSource } from "../db/data-source";
+import { IsNull, Not, LessThan } from "typeorm";
 import { Order, OrderStatus, PickupHandoffType } from "../models/order";
 import { MerchantProfile, FulfillmentType } from "../models/merchant-profile";
 import {
@@ -70,6 +71,17 @@ export const CONTACT_SETTINGS_COUNTRY = "DEFAULT";
 export const DEFAULT_PREP_MINUTES = 90;
 
 /** Windows start on the hour, so they read as "11:00 to 1:00", not "11:17". */
+/**
+ * How long a released job may sit unclaimed before we tell the team.
+ *
+ * Twelve minutes because the shopping is already bought and on a shelf by
+ * then: the customer's window is running and nothing fixes itself.
+ */
+export const UNCLAIMED_ALERT_MINUTES = 12;
+
+/** Ceiling on a single dispatch boost, so a slip of the keyboard cannot pay out a fortune. */
+export const MAX_DISPATCH_BOOST = 50;
+
 const SLOT_STEP_MINUTES = 60;
 
 /** How many windows to offer. Four covers most of a working day. */
@@ -372,6 +384,165 @@ export class ConciergeService {
             relations: { customer: true, merchant: { merchantProfile: true } },
             order: { deliveryWindowStart: { direction: "ASC", nulls: "LAST" }, createdAt: "ASC" },
         });
+    }
+
+    /**
+     * Jobs that were released to drivers and that nobody has taken.
+     *
+     * Kept apart from the main queue because the team's next move is not the
+     * same: these are already bought and already packed, so the clock on the
+     * customer's window is running and the only fix is to widen the search or
+     * raise the pay.
+     */
+    async unclaimed(): Promise<Order[]> {
+        return this.orderRepo.find({
+            where: {
+                status: OrderStatus.READY_FOR_DELIVERY,
+                driverId: IsNull(),
+                conciergeUnclaimedAlertAt: Not(IsNull()),
+            },
+            relations: { customer: true, merchant: { merchantProfile: true } },
+            order: { deliveryWindowEnd: { direction: "ASC", nulls: "LAST" } },
+        });
+    }
+
+    /**
+     * Jobs where the driver is standing at a store that has nothing for them.
+     *
+     * Only the ones still at the counter: once the bag is collected the
+     * report is history, and leaving them listed would bury the live ones.
+     */
+    async storeDelays(): Promise<Order[]> {
+        return this.orderRepo.find({
+            where: {
+                status: OrderStatus.DRIVER_ASSIGNED,
+                conciergeStoreDelayReportedAt: Not(IsNull()),
+            },
+            relations: { customer: true, merchant: { merchantProfile: true } },
+            order: { conciergeStoreDelayReportedAt: "ASC" },
+        });
+    }
+
+    /**
+     * Flag released jobs no driver has taken within the grace period.
+     *
+     * Marked once rather than every sweep, so the team sees one alert per
+     * order instead of a new one each minute. Returns how many were newly
+     * flagged, for the log line.
+     */
+    async flagUnclaimed(afterMinutes = UNCLAIMED_ALERT_MINUTES): Promise<number> {
+        const cutoff = new Date(Date.now() - afterMinutes * 60_000);
+        const stale = await this.orderRepo.find({
+            where: {
+                status: OrderStatus.READY_FOR_DELIVERY,
+                driverId: IsNull(),
+                conciergeUnclaimedAlertAt: IsNull(),
+                storeZipCode: Not(IsNull()),
+                readyAt: LessThan(cutoff),
+            },
+        });
+        if (stale.length === 0) return 0;
+
+        const now = new Date();
+        for (const order of stale) {
+            order.conciergeUnclaimedAlertAt = now;
+        }
+        await this.orderRepo.save(stale);
+        log.warn("Concierge jobs unclaimed past the grace period", {
+            count: stale.length,
+            afterMinutes,
+            orders: stale.map((o) => o.orderNumber),
+        });
+        return stale.length;
+    }
+
+    /**
+     * Widen the search and raise the pay on a job nobody took.
+     *
+     * The boost is paid to the driver in full on settlement, out of our own
+     * margin, which is what makes it worth taking. Applied once: calling it
+     * again on the same order raises the boost rather than stacking a second
+     * one, so a nervous operator cannot quietly double the payout.
+     */
+    async boostDispatch(
+        orderId: string,
+        amount: number,
+        adminId: string | null,
+    ): Promise<Order> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order) throw new Error("Order not found");
+        if (!order.storeZipCode) {
+            throw new Error("Order is not a concierge pickup");
+        }
+        if (order.driverId) {
+            throw new Error("Order is already with a driver");
+        }
+        if (order.status !== OrderStatus.READY_FOR_DELIVERY) {
+            throw new Error(`Order is ${order.status}, not ${OrderStatus.READY_FOR_DELIVERY}`);
+        }
+        if (!Number.isFinite(amount) || amount < 0) {
+            throw new Error("A boost amount is required");
+        }
+        if (amount > MAX_DISPATCH_BOOST) {
+            throw new Error(`A boost cannot be more than ${MAX_DISPATCH_BOOST}`);
+        }
+
+        order.conciergeDispatchBoost = Math.round(amount * 100) / 100;
+        order.conciergeDispatchBoostedAt = new Date();
+        const saved = await this.orderRepo.save(order);
+        await this.record(
+            saved,
+            saved.status,
+            saved.status,
+            adminId,
+            `Dispatch widened, driver pay boosted by ${order.conciergeDispatchBoost}`,
+        );
+        log.info("Concierge dispatch boosted", {
+            orderId, zip: order.storeZipCode, boost: order.conciergeDispatchBoost,
+        });
+        return saved;
+    }
+
+    /**
+     * The driver says the store is not ready for them.
+     *
+     * Recorded rather than acted on automatically: whether to wait, to chase
+     * the store or to release the driver is a judgement call, and the team
+     * making it needs to know the store is running late either way. First
+     * report wins, so a driver tapping twice does not reset the clock.
+     */
+    async reportStoreDelay(
+        orderId: string,
+        driverId: string,
+        note: string | null,
+    ): Promise<Order> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order) throw new Error("Order not found");
+        if (order.driverId !== driverId) {
+            throw new Error("This delivery is not yours");
+        }
+        if (!order.storeZipCode) {
+            throw new Error("Order is not a concierge pickup");
+        }
+
+        const trimmed = note?.trim() || null;
+        if (!order.conciergeStoreDelayReportedAt) {
+            order.conciergeStoreDelayReportedAt = new Date();
+        }
+        if (trimmed) order.conciergeStoreDelayNote = trimmed;
+
+        const saved = await this.orderRepo.save(order);
+        await this.record(
+            saved,
+            saved.status,
+            saved.status,
+            driverId,
+            trimmed ? `Driver reported a store delay: ${trimmed}` : "Driver reported a store delay",
+        );
+        log.warn("Driver reported a concierge store delay", {
+            orderId, orderNumber: order.orderNumber, zip: order.storeZipCode,
+        });
+        return saved;
     }
 
     /**

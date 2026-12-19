@@ -86,3 +86,25 @@ describe("who sees a packed concierge job", () => {
         expect(conciergeJobVisibleTo("90015", "90015", released, released)).toBe(true);
     });
 });
+
+describe("a boosted job skips the local head start", () => {
+    const released = new Date("2026-12-19T12:00:00Z");
+
+    it("reaches the wider patch straight away once boosted", () => {
+        // Normally Westwood waits five minutes behind the store's own zip.
+        expect(conciergeJobVisibleTo("90024", "90015", released, released)).toBe(false);
+        // Boosted, the head start is spent: the nearest driver already passed.
+        expect(conciergeJobVisibleTo("90024", "90015", released, released, true)).toBe(true);
+    });
+
+    it("still refuses a driver in another city", () => {
+        // A boost raises the pay, it does not shorten the drive. Houston is
+        // not going to collect a bag in Los Angeles.
+        expect(conciergeJobVisibleTo("77002", "90015", released, released, true)).toBe(false);
+    });
+
+    it("still needs both zips", () => {
+        expect(conciergeJobVisibleTo(null, "90015", released, released, true)).toBe(false);
+        expect(conciergeJobVisibleTo("90015", null, released, released, true)).toBe(false);
+    });
+});

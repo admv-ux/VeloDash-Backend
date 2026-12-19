@@ -13,6 +13,7 @@ import { initSocketGateway } from "./socket-gateway";
 import { runSeeds } from "./scripts/run-seeds";
 import { startScheduledRideDispatcher } from "./scripts/scheduled-ride-dispatcher";
 import { startOrderAutoCancel } from "./scripts/order-auto-cancel";
+import { startConciergeUnclaimedWatch } from "./scripts/concierge-unclaimed-watch";
 import { startDriverFlagSuspender } from "./scripts/driver-flag-suspender";
 import { startBookingExpiry } from "./scripts/booking-expiry";
 import { startBasketRecovery } from "./scripts/basket-recovery";
@@ -366,6 +367,7 @@ preSyncFixes()
         startShopCatalogSync();
         startShopStoreSync();
         startBasketRecovery();
+        startConciergeUnclaimedWatch();
       } catch (err) {
         logger.warn("Scheduled ride dispatcher failed to start", { error: (err as Error).message });
       }

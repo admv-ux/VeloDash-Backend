@@ -3,6 +3,7 @@ import { AuthRequest } from "../middleware/role-middleware";
 import { DeliveryService } from "../services/delivery-service";
 import { OrderStatus } from "../models/order";
 import { createServiceLogger } from "../utils/logger";
+import { conciergeService } from "../services/concierge-service";
 
 const log = createServiceLogger("DeliveryController");
 
@@ -258,6 +259,38 @@ export class DeliveryController {
             return res.status(200).json({ delivery });
         } catch (error) {
             log.error("Error getting active delivery", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /**
+     * POST /driver/deliveries/:orderId/report-store-delay
+     * The driver is at the store and the order is not ready for them.
+     */
+    reportStoreDelay = async (req: AuthRequest, res: Response) => {
+        try {
+            const driverId = req.user?.id;
+            if (!driverId) return res.status(401).json({ message: "User ID required" });
+
+            const order = await conciergeService.reportStoreDelay(
+                req.params.orderId,
+                driverId,
+                typeof req.body?.note === "string" ? req.body.note : null,
+            );
+            return res.json({
+                message: "Reported. The team has been told the store is running late.",
+                reportedAt: order.conciergeStoreDelayReportedAt,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("not found") ||
+                message.includes("not yours") ||
+                message.includes("not a concierge")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error reporting a store delay", { error: message });
             return res.status(500).json({ message: "Internal server error" });
         }
     };

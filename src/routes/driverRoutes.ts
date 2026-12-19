@@ -829,6 +829,28 @@ router.post("/deliveries/:orderId/pod", driverRole, deliveryController.savePodPh
 
 /**
  * @openapi
+ * /driver/deliveries/{orderId}/report-store-delay:
+ *   post:
+ *     tags: [Driver]
+ *     summary: Tell the team a concierge store is not ready
+ *     description: >
+ *       For a prepaid store pickup only. The driver is at the counter and the
+ *       order is not there. Records the report and the time, so the team can
+ *       chase the store or release the driver.
+ *     responses:
+ *       200:
+ *         description: Reported
+ *       400:
+ *         description: Not this driver's delivery, or not a concierge pickup
+ */
+router.post(
+    "/deliveries/:orderId/report-store-delay",
+    driverRole,
+    deliveryController.reportStoreDelay,
+);
+
+/**
+ * @openapi
  * /driver/surge:
  *   get:
  *     tags: [Driver - Rides]

@@ -50,6 +50,8 @@ export function conciergeJobVisibleTo(
     storeZip: string | null | undefined,
     releasedAt: Date,
     now: Date = new Date(),
+    /** Set once the team has widened the search on a job nobody took. */
+    boosted = false,
 ): boolean {
     const driver = normaliseZip(driverZip);
     const store = normaliseZip(storeZip);
@@ -59,6 +61,10 @@ export function conciergeJobVisibleTo(
     if (driver === store) return true;
 
     if (!zipsAreNear(driver, store)) return false;
+
+    // A boosted job has already waited too long. The head start exists to
+    // give the nearest driver first refusal, and by now they have refused.
+    if (boosted) return true;
 
     // The wider patch waits out the local head start, so nobody crosses a
     // city for a bay a nearer driver was about to take. After that it opens,
@@ -80,6 +86,8 @@ export interface AvailableDelivery {
     deliveryLng: number | null;
     estimatedDistanceKm: number | null;
     deliveryFee: number;
+    /** Extra pay added to shift a job nobody took. Zero on a normal job. */
+    dispatchBoost: number;
     itemCount: number;
     currency: string;
     createdAt: Date;
@@ -188,7 +196,15 @@ export class DeliveryService {
             const isConcierge = !!order.storeZipCode;
             if (isConcierge) {
                 const releasedAt = new Date(order.readyAt ?? order.createdAt);
-                if (!conciergeJobVisibleTo(driverZip, order.storeZipCode, releasedAt)) {
+                if (
+                    !conciergeJobVisibleTo(
+                        driverZip,
+                        order.storeZipCode,
+                        releasedAt,
+                        new Date(),
+                        !!order.conciergeDispatchBoostedAt,
+                    )
+                ) {
                     continue;
                 }
             }
@@ -226,6 +242,7 @@ export class DeliveryService {
                         ? null
                         : Math.round(estimatedDistanceKm * 10) / 10,
                 deliveryFee: Number(order.deliveryFee),
+                dispatchBoost: Number(order.conciergeDispatchBoost || 0),
                 itemCount: Array.isArray(order.items) ? order.items.length : 0,
                 currency: order.currency || "GHS",
                 createdAt: order.createdAt,

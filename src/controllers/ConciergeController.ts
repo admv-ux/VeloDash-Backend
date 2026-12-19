@@ -3,6 +3,7 @@ import { AuthRequest } from "../middleware/role-middleware";
 import { conciergeService } from "../services/concierge-service";
 import { catalogueImportService } from "../services/catalogue-import-service";
 import { createServiceLogger } from "../utils/logger";
+import { MAX_DISPATCH_BOOST } from "../services/concierge-service";
 import {
     CONCIERGE_CHAINS,
     ConciergeTier,
@@ -11,6 +12,49 @@ import {
 } from "../config/concierge-chains";
 
 const log = createServiceLogger("ConciergeController");
+
+/**
+ * One order as the operations desk needs to see it.
+ *
+ * Shared by the queue and the unclaimed list so the two cards can never drift
+ * apart, which is what happened the last time each built its own payload.
+ */
+function card(o: any) {
+    return {
+        id: o.id,
+        orderNumber: o.orderNumber,
+        status: o.status,
+        createdAt: o.createdAt,
+        currency: o.currency,
+        totalAmount: Number(o.totalAmount),
+        items: o.items,
+        customerName: o.customer
+            ? `${o.customer.firstName ?? ""} ${o.customer.lastName ?? ""}`.trim()
+            : null,
+        customerPhone: o.customer?.phoneNumber ?? null,
+        storeName: o.merchant?.merchantProfile?.businessName ?? null,
+        merchantId: o.merchantId,
+        deliveryAddress: o.deliveryAddress,
+        deliveryWindowStart: o.deliveryWindowStart,
+        deliveryWindowEnd: o.deliveryWindowEnd,
+        storeZipCode: o.storeZipCode,
+        storeAddress: o.storeAddress,
+        conciergeConfirmationCode: o.conciergeConfirmationCode,
+        conciergePickupName: o.conciergePickupName,
+        conciergePickupInstructions: o.conciergePickupInstructions,
+        conciergeHandoffType: o.conciergeHandoffType,
+        conciergeOrderedAt: o.conciergeOrderedAt,
+        conciergeUnclaimedAlertAt: o.conciergeUnclaimedAlertAt,
+        conciergeDispatchBoostedAt: o.conciergeDispatchBoostedAt,
+        conciergeDispatchBoost: Number(o.conciergeDispatchBoost || 0),
+        conciergeStoreDelayReportedAt: o.conciergeStoreDelayReportedAt,
+        conciergeStoreDelayNote: o.conciergeStoreDelayNote,
+        readyAt: o.readyAt,
+        // Which shelf this store sits on, so the queue can be filtered and
+        // badged without a second call per card.
+        conciergeTier: o.merchant?.merchantProfile?.conciergeTier ?? null,
+    };
+}
 
 /**
  * The operations desk for concierge pickups.
@@ -27,41 +71,52 @@ export class ConciergeController {
             // Sent with the queue rather than fetched separately: it is read
             // on every single order the desk places, and never on its own.
             const contact = await conciergeService.contact();
+            // Released jobs no driver has taken. On the same call because the
+            // desk watches one screen, and an unclaimed job is the most urgent
+            // thing on it.
+            const unclaimed = await conciergeService.unclaimed();
+            // And the ones where a driver is standing at a counter with
+            // nothing on it. Same screen, same reason.
+            const storeDelays = await conciergeService.storeDelays();
             return res.json({
                 contact,
-                orders: orders.map((o) => ({
-                    id: o.id,
-                    orderNumber: o.orderNumber,
-                    status: o.status,
-                    createdAt: o.createdAt,
-                    currency: o.currency,
-                    totalAmount: Number(o.totalAmount),
-                    items: o.items,
-                    customerName: (o as any).customer
-                        ? `${(o as any).customer.firstName ?? ""} ${(o as any).customer.lastName ?? ""}`.trim()
-                        : null,
-                    customerPhone: (o as any).customer?.phoneNumber ?? null,
-                    storeName: (o as any).merchant?.merchantProfile?.businessName ?? null,
-                    merchantId: o.merchantId,
-                    deliveryAddress: o.deliveryAddress,
-                    deliveryWindowStart: o.deliveryWindowStart,
-                    deliveryWindowEnd: o.deliveryWindowEnd,
-                    storeZipCode: o.storeZipCode,
-                    storeAddress: o.storeAddress,
-                    conciergeConfirmationCode: o.conciergeConfirmationCode,
-                    conciergePickupName: o.conciergePickupName,
-                    conciergePickupInstructions: o.conciergePickupInstructions,
-                    conciergeHandoffType: o.conciergeHandoffType,
-                    conciergeOrderedAt: o.conciergeOrderedAt,
-                    // Which shelf this store sits on, so the queue can be
-                    // filtered and badged without a second call per card.
-                    conciergeTier:
-                        (o as any).merchant?.merchantProfile?.conciergeTier ?? null,
-                })),
+                orders: orders.map(card),
+                unclaimed: unclaimed.map(card),
+                storeDelays: storeDelays.map(card),
+                maxDispatchBoost: MAX_DISPATCH_BOOST,
                 total: orders.length,
             });
         } catch (error) {
             log.error("Error loading concierge queue", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /**
+     * Widen the search and raise the pay on a job nobody has taken.
+     *
+     * The shopping is already bought and packed by this point, so the choice
+     * is between paying a little more and refunding the whole order.
+     */
+    boostDispatch = async (req: AuthRequest, res: Response) => {
+        try {
+            const order = await conciergeService.boostDispatch(
+                req.params.id,
+                Number(req.body.amount),
+                req.user?.id ?? null,
+            );
+            return res.json({ message: "Dispatch widened and pay raised", order });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("not found") ||
+                message.includes("required") ||
+                message.includes("cannot be more") ||
+                message.startsWith("Order is")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error boosting concierge dispatch", { error: message });
             return res.status(500).json({ message: "Internal server error" });
         }
     };

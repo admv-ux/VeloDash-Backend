@@ -154,11 +154,16 @@ export class ShopController {
     welcomeOffer = async (_req: Request, res: Response) => {
         try {
             const policy = await emailCaptureService.policy();
-            res.json({ enabled: policy.enabled, label: policy.label });
+            res.json({
+                enabled: policy.enabled,
+                label: policy.label,
+                signupEnabled: policy.signupEnabled,
+                signupLabel: policy.signupLabel,
+            });
         } catch (e) {
             log.error("welcomeOffer failed", { error: (e as Error).message });
             // A failure here must not break the page it sits on.
-            res.json({ enabled: false, label: "" });
+            res.json({ enabled: false, label: "", signupEnabled: false, signupLabel: "" });
         }
     };
 

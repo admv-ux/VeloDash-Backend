@@ -177,9 +177,9 @@ router.get("/shipping-countries", shop.getShippingCountries);
  * /shop/welcome-offer:
  *   get:
  *     tags: [Shop]
- *     summary: Whether a first order offer is running, and what it is called
+ *     summary: Whether the deals list is open, and whether a first order offer is running
  *     responses:
- *       200: { description: The offer label, never the code }
+ *       200: { description: The labels, never the code }
  */
 router.get("/welcome-offer", shop.welcomeOffer);
 
@@ -188,10 +188,10 @@ router.get("/welcome-offer", shop.welcomeOffer);
  * /shop/subscribe:
  *   post:
  *     tags: [Shop]
- *     summary: Give an email address in exchange for the first order code
+ *     summary: Ask to hear about deals and discounts. Never required to buy
  *     responses:
- *       200: { description: Accepted }
- *       409: { description: No offer is running }
+ *       200: { description: Accepted. sent says whether a code went out }
+ *       409: { description: Signups are closed }
  */
 router.post("/subscribe", subscribeLimiter, shop.subscribe);
 

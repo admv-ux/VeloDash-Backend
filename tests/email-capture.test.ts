@@ -3,6 +3,7 @@ import {
     EmailCaptureService,
     CaptureError,
     DEFAULT_OFFER_LABEL,
+    DEFAULT_DEALS_LABEL,
     normaliseEmail,
 } from "../src/services/shop/email-capture-service";
 import { EmailService } from "../src/services/email-service";
@@ -74,6 +75,23 @@ describe("policy", () => {
         expect(p.label).toBe(DEFAULT_OFFER_LABEL);
     });
 
+    it("leaves the deals list open on a fresh deployment", async () => {
+        const { service } = wire();
+        const p = await service.policy();
+        expect(p.signupEnabled).toBe(true);
+        expect(p.signupLabel).toBe(DEFAULT_DEALS_LABEL);
+    });
+
+    it("closes the deals list only when it is switched off", async () => {
+        const { service } = wire({
+            settings: settingsRepo(live({ shopDealsSignupEnabled: false })),
+        });
+        const p = await service.policy();
+        expect(p.signupEnabled).toBe(false);
+        // The discount offer is a separate switch and is untouched by it.
+        expect(p.enabled).toBe(true);
+    });
+
     it("stays off when the switch is on but no code was ever created", async () => {
         const { service } = wire({ settings: settingsRepo(live({ shopWelcomeDiscountCode: "" })) });
         expect((await service.policy()).enabled).toBe(false);
@@ -98,6 +116,19 @@ describe("policy", () => {
 });
 
 describe("setPolicy", () => {
+    it("switches the deals list without touching the offer", async () => {
+        const row: any = live();
+        const { service } = wire({ settings: settingsRepo(row) });
+        await service.setPolicy({ signupEnabled: false });
+        expect(row.shopDealsSignupEnabled).toBe(false);
+        expect(row.shopEmailCaptureEnabled).toBe(true);
+    });
+
+    it("refuses an empty deals label", async () => {
+        const { service } = wire({ settings: settingsRepo(live()) });
+        await expect(service.setPolicy({ signupLabel: "  " })).rejects.toThrow(/label/);
+    });
+
     it("creates the row when there is none", async () => {
         const { service, settings } = wire({ settings: settingsRepo(null) });
         await service.setPolicy({ code: "NEW10" });
@@ -134,10 +165,34 @@ describe("setPolicy", () => {
 });
 
 describe("subscribe", () => {
-    it("refuses while no offer is running", async () => {
-        const { service } = wire({ settings: settingsRepo(null) });
-        await expect(service.subscribe("a@b.com")).rejects.toMatchObject({ statusCode: 409 });
+    it("still takes the address when no offer is running, and sends nothing", async () => {
+        const { service, subs } = wire({ settings: settingsRepo(null) });
+        await expect(service.subscribe("a@b.com")).resolves.toEqual({ sent: false });
+        expect(subs.save).toHaveBeenCalled();
         expect(EmailService.sendWelcomeOffer).not.toHaveBeenCalled();
+    });
+
+    it("refuses only when the list itself is closed", async () => {
+        const { service } = wire({
+            settings: settingsRepo(
+                live({ shopEmailCaptureEnabled: false, shopDealsSignupEnabled: false }),
+            ),
+        });
+        await expect(service.subscribe("a@b.com")).rejects.toMatchObject({ statusCode: 409 });
+    });
+
+    it("still mails the code to somebody who joins a closed list while an offer runs", async () => {
+        // The offer is the stronger promise of the two: a code was created and
+        // the page is advertising it, so a signup earns it either way.
+        const { service } = wire({
+            settings: settingsRepo(live({ shopDealsSignupEnabled: false })),
+        });
+        await expect(service.subscribe("a@b.com")).resolves.toEqual({ sent: true });
+    });
+
+    it("checks the address even with no offer running", async () => {
+        const { service } = wire({ settings: settingsRepo(null) });
+        await expect(service.subscribe("not-an-email")).rejects.toBeInstanceOf(CaptureError);
     });
 
     it.each(["", "   ", "not-an-email", "a@b", "a b@c.com", "@b.com", "a@.com"])(

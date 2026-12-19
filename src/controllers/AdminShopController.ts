@@ -523,6 +523,8 @@ export class AdminShopController {
                 enabled: req.body?.enabled,
                 label: req.body?.label,
                 code: req.body?.code,
+                signupEnabled: req.body?.signupEnabled,
+                signupLabel: req.body?.signupLabel,
             });
             res.json({ policy });
         } catch (e) {

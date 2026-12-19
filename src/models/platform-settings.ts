@@ -339,6 +339,21 @@ export class PlatformSettings {
     @Column({ type: "varchar", length: 120, default: "10% off your first order" })
     shopWelcomeDiscountLabel: string;
 
+    /**
+     * Whether the storefront offers a deals and discounts list at all.
+     *
+     * On by default, and deliberately separate from the discount code above:
+     * somebody who asks to hear about deals has asked, which is the whole
+     * difference between this and a recovery email. It is never required to
+     * buy anything, so turning it off only removes a box.
+     */
+    @Column({ type: "boolean", default: true })
+    shopDealsSignupEnabled: boolean;
+
+    /** What that box is called. */
+    @Column({ type: "varchar", length: 120, default: "Exclusive deals and discounts" })
+    shopDealsSignupLabel: string;
+
     @Column({ type: "boolean", default: true })
     isActive: boolean;
 

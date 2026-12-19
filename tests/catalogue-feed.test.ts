@@ -4,6 +4,7 @@ import {
     secretMatches,
     datasetIdOf,
     RUN_SUCCEEDED,
+    feedStaleness,
 } from "../src/services/catalogue-feed-service";
 import { catalogueImportService, MAX_PRODUCTS_PER_IMPORT } from "../src/services/catalogue-import-service";
 
@@ -184,7 +185,7 @@ describe("CatalogueFeedService.handleWebhook", () => {
         jest.spyOn(svc, "fetchDataset").mockResolvedValue(rows);
         const importSpy = jest
             .spyOn(catalogueImportService, "importStore")
-            .mockResolvedValue({ storeId: "store-1", created: 1, updated: 0, skipped: [], priceBufferPercent: 7, restrictedSkipped: 0, imagesIgnored: 0 });
+            .mockResolvedValue({ storeId: "store-1", created: 1, updated: 0, skipped: [], priceBufferPercent: 7, aggregatorDiscountPercent: 0, restrictedSkipped: 0, imagesIgnored: 0 });
 
         const out = await svc.handleWebhook("feed-1", SECRET, succeeded());
 
@@ -206,7 +207,7 @@ describe("CatalogueFeedService.handleWebhook", () => {
         jest.spyOn(svc, "fetchDataset").mockResolvedValue([]);
         const importSpy = jest
             .spyOn(catalogueImportService, "importStore")
-            .mockResolvedValue({ storeId: "store-1", created: 0, updated: 0, skipped: [], priceBufferPercent: 7, restrictedSkipped: 0, imagesIgnored: 0 });
+            .mockResolvedValue({ storeId: "store-1", created: 0, updated: 0, skipped: [], priceBufferPercent: 7, aggregatorDiscountPercent: 0, restrictedSkipped: 0, imagesIgnored: 0 });
         await svc.handleWebhook("feed-1", SECRET, succeeded());
         expect(importSpy.mock.calls[0][0].dryRun).toBeUndefined();
     });
@@ -218,7 +219,7 @@ describe("CatalogueFeedService.handleWebhook", () => {
         jest.spyOn(catalogueImportService, "importStore").mockResolvedValue({
             storeId: "store-1", created: 12, updated: 3,
             skipped: [{ externalId: "row 4", reason: "no readable price" }],
-            priceBufferPercent: 7, restrictedSkipped: 0, imagesIgnored: 0,
+            priceBufferPercent: 7, aggregatorDiscountPercent: 0, restrictedSkipped: 0, imagesIgnored: 0,
         });
 
         await svc.handleWebhook("feed-1", SECRET, succeeded());
@@ -331,5 +332,60 @@ describe("CatalogueFeedService.fetchDataset", () => {
         const { svc } = makeService();
         global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ error: "x" }) }) as any;
         await expect(svc.fetchDataset("ds-1")).rejects.toThrow(/not a list/);
+    });
+});
+
+/**
+ * When a shelf stops being worth trusting.
+ *
+ * A grocery price moves weekly and a menu monthly, so the cadence differs by
+ * tier. Getting this wrong is quiet: nothing breaks, the prices are simply
+ * last month's, and the difference comes out of our margin at the till.
+ */
+describe("feedStaleness", () => {
+    const made = new Date("2026-12-01T00:00:00Z");
+    const day = 24 * 60 * 60_000;
+
+    it("counts from the last run", () => {
+        const s = feedStaleness(
+            { createdAt: made, lastRunAt: new Date("2026-12-10T00:00:00Z"), refreshEveryDays: 7 } as any,
+            new Date("2026-12-15T00:00:00Z"),
+        );
+        expect(s.isStale).toBe(false);
+        expect(s.dueAt.toISOString()).toBe("2026-12-17T00:00:00.000Z");
+    });
+
+    it("treats a feed that has never run as due from the day it was made", () => {
+        // An empty shelf is not a fresh one.
+        const s = feedStaleness(
+            { createdAt: made, lastRunAt: null, refreshEveryDays: 7 } as any,
+            new Date(made.getTime() + 9 * day),
+        );
+        expect(s.isStale).toBe(true);
+        expect(s.overdueDays).toBe(2);
+    });
+
+    it("gives a menu a month and a grocery shelf a week", () => {
+        const at = new Date(made.getTime() + 10 * day);
+        const menu = feedStaleness({ createdAt: made, lastRunAt: made, refreshEveryDays: 30 } as any, at);
+        const shelf = feedStaleness({ createdAt: made, lastRunAt: made, refreshEveryDays: 7 } as any, at);
+        expect(menu.isStale).toBe(false);
+        expect(shelf.isStale).toBe(true);
+    });
+
+    it("reports nothing overdue before the due date", () => {
+        const s = feedStaleness(
+            { createdAt: made, lastRunAt: made, refreshEveryDays: 7 } as any,
+            new Date(made.getTime() + day),
+        );
+        expect(s.overdueDays).toBe(0);
+    });
+
+    it("falls back to a week when the cadence is missing or nonsense", () => {
+        const at = new Date(made.getTime() + 8 * day);
+        for (const bad of [0, -3, null, undefined]) {
+            const s = feedStaleness({ createdAt: made, lastRunAt: made, refreshEveryDays: bad } as any, at);
+            expect(s.isStale).toBe(true);
+        }
     });
 });

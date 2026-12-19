@@ -8,6 +8,7 @@ import {
     MAX_PRODUCTS_PER_IMPORT,
 } from "./catalogue-import-service";
 import { createServiceLogger } from "../utils/logger";
+import { ConciergeTier, TIER_REFRESH_DAYS } from "../config/concierge-chains";
 
 const log = createServiceLogger("CatalogueFeedService");
 
@@ -34,8 +35,32 @@ export interface FeedInput {
     storeZipCode: string;
     storeAddress?: string | null;
     priceBufferPercent?: number;
+    aggregatorDiscountPercent?: number;
     currency?: string;
     isActive?: boolean;
+    refreshEveryDays?: number;
+}
+
+/**
+ * Whether a shelf is still worth trusting, and by how much it is out.
+ *
+ * Pure, so the figure on the dashboard and the figure in a test are the same
+ * arithmetic. A feed that has never run is overdue from the day it was made:
+ * an empty shelf is not a fresh one.
+ */
+export function feedStaleness(
+    feed: Pick<CatalogueFeed, "lastRunAt" | "refreshEveryDays" | "createdAt">,
+    now: Date = new Date(),
+): { dueAt: Date; overdueDays: number; isStale: boolean } {
+    const days = Number(feed.refreshEveryDays) > 0 ? Number(feed.refreshEveryDays) : 7;
+    const from = feed.lastRunAt ? new Date(feed.lastRunAt) : new Date(feed.createdAt);
+    const dueAt = new Date(from.getTime() + days * 24 * 60 * 60_000);
+    const overdueMs = now.getTime() - dueAt.getTime();
+    return {
+        dueAt,
+        overdueDays: overdueMs > 0 ? Math.floor(overdueMs / (24 * 60 * 60_000)) : 0,
+        isStale: overdueMs > 0,
+    };
 }
 
 export interface WebhookOutcome {
@@ -89,8 +114,14 @@ export class CatalogueFeedService {
             storeZipCode: input.storeZipCode.trim(),
             storeAddress: input.storeAddress?.trim() || null,
             priceBufferPercent: input.priceBufferPercent ?? DEFAULT_PRICE_BUFFER_PERCENT,
+            aggregatorDiscountPercent: input.aggregatorDiscountPercent ?? 0,
             currency: (input.currency || "USD").toUpperCase(),
             isActive: input.isActive ?? true,
+            // A menu does not need re-scraping as often as a grocery shelf, so
+            // the cadence follows the tier unless somebody sets it.
+            refreshEveryDays:
+                input.refreshEveryDays ??
+                TIER_REFRESH_DAYS[profile.conciergeTier ?? ConciergeTier.GROCERY_RETAIL],
         });
         return this.feedRepo.save(feed);
     }
@@ -106,6 +137,10 @@ export class CatalogueFeedService {
         if (patch.storeZipCode !== undefined) feed.storeZipCode = patch.storeZipCode.trim();
         if (patch.storeAddress !== undefined) feed.storeAddress = patch.storeAddress?.trim() || null;
         if (patch.priceBufferPercent !== undefined) feed.priceBufferPercent = patch.priceBufferPercent;
+        if (patch.aggregatorDiscountPercent !== undefined) {
+            feed.aggregatorDiscountPercent = patch.aggregatorDiscountPercent;
+        }
+        if (patch.refreshEveryDays !== undefined) feed.refreshEveryDays = patch.refreshEveryDays;
         if (patch.currency !== undefined) feed.currency = (patch.currency || "USD").toUpperCase();
         if (patch.isActive !== undefined) feed.isActive = patch.isActive;
 
@@ -135,6 +170,14 @@ export class CatalogueFeedService {
         const buffer = input.priceBufferPercent ?? DEFAULT_PRICE_BUFFER_PERCENT;
         if (!Number.isFinite(Number(buffer)) || Number(buffer) < 0 || Number(buffer) > 100) {
             throw new Error("priceBufferPercent must be between 0 and 100");
+        }
+        const strip = Number(input.aggregatorDiscountPercent ?? 0);
+        if (!Number.isFinite(strip) || strip < 0 || strip >= 100) {
+            throw new Error("aggregatorDiscountPercent must be between 0 and 99");
+        }
+        const days = Number(input.refreshEveryDays ?? 7);
+        if (!Number.isFinite(days) || days < 1 || days > 365) {
+            throw new Error("refreshEveryDays must be between 1 and 365");
         }
     }
 
@@ -207,6 +250,7 @@ export class CatalogueFeedService {
                 storeZipCode: feed.storeZipCode,
                 storeAddress: feed.storeAddress ?? undefined,
                 priceBufferPercent: Number(feed.priceBufferPercent),
+                aggregatorDiscountPercent: Number(feed.aggregatorDiscountPercent || 0),
                 currency: feed.currency,
                 rows,
             });

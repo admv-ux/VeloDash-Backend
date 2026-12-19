@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import { AuthRequest } from "../middleware/role-middleware";
-import { catalogueFeedService } from "../services/catalogue-feed-service";
+import { catalogueFeedService, feedStaleness } from "../services/catalogue-feed-service";
 import { createServiceLogger } from "../utils/logger";
 
 const log = createServiceLogger("CatalogueFeedController");
@@ -24,8 +24,16 @@ function toAdminShape(feed: any) {
         storeZipCode: feed.storeZipCode,
         storeAddress: feed.storeAddress,
         priceBufferPercent: Number(feed.priceBufferPercent),
+        aggregatorDiscountPercent: Number(feed.aggregatorDiscountPercent || 0),
         currency: feed.currency,
         isActive: feed.isActive,
+        refreshEveryDays: Number(feed.refreshEveryDays || 7),
+        // Worked out here rather than in the browser so the dashboard and a
+        // test are reading the same arithmetic.
+        ...(() => {
+            const s = feedStaleness(feed);
+            return { dueAt: s.dueAt, overdueDays: s.overdueDays, isStale: s.isStale };
+        })(),
         lastActorId: feed.lastActorId,
         lastRunAt: feed.lastRunAt,
         lastStatus: feed.lastStatus,
@@ -69,8 +77,16 @@ export class CatalogueFeedController {
                     req.body.priceBufferPercent === undefined
                         ? undefined
                         : Number(req.body.priceBufferPercent),
+                aggregatorDiscountPercent:
+                    req.body.aggregatorDiscountPercent === undefined
+                        ? undefined
+                        : Number(req.body.aggregatorDiscountPercent),
                 currency: req.body.currency,
                 isActive: req.body.isActive,
+                refreshEveryDays:
+                    req.body.refreshEveryDays === undefined
+                        ? undefined
+                        : Number(req.body.refreshEveryDays),
             });
             return res.status(201).json({ message: "Feed created", feed: toAdminShape(feed) });
         } catch (e) {
@@ -91,8 +107,16 @@ export class CatalogueFeedController {
                     req.body.priceBufferPercent === undefined
                         ? undefined
                         : Number(req.body.priceBufferPercent),
+                aggregatorDiscountPercent:
+                    req.body.aggregatorDiscountPercent === undefined
+                        ? undefined
+                        : Number(req.body.aggregatorDiscountPercent),
                 currency: req.body.currency,
                 isActive: req.body.isActive,
+                refreshEveryDays:
+                    req.body.refreshEveryDays === undefined
+                        ? undefined
+                        : Number(req.body.refreshEveryDays),
             });
             return res.json({ message: "Feed saved", feed: toAdminShape(feed) });
         } catch (e) {

@@ -503,6 +503,7 @@ export class ConciergeController {
                 storeZipCode: req.body.storeZipCode,
                 storeAddress: req.body.storeAddress,
                 priceBufferPercent: req.body.priceBufferPercent,
+                aggregatorDiscountPercent: req.body.aggregatorDiscountPercent,
                 currency: req.body.currency,
                 products: req.body.products,
                 rows: req.body.rows,

@@ -57,6 +57,23 @@ export class CatalogueFeed {
     @Column({ type: "varchar", length: 3, default: "USD" })
     currency: string;
 
+    /**
+     * Percent taken off every price before the buffer, for a menu scraped from
+     * an aggregator rather than the store. 0 for a direct scrape.
+     */
+    @Column({ type: "decimal", precision: 5, scale: 2, default: 0 })
+    aggregatorDiscountPercent: number;
+
+    /**
+     * How many days a scrape stays good for.
+     *
+     * Defaulted from the store's tier when the feed is created: a grocery
+     * shelf weekly, a menu monthly. Stored per feed rather than looked up each
+     * time so a branch that moves faster than its tier can be set on its own.
+     */
+    @Column({ type: "integer", default: 7 })
+    refreshEveryDays: number;
+
     /** Off means the webhook is answered and ignored, rather than 404ing. */
     @Column({ type: "boolean", default: true })
     isActive: boolean;

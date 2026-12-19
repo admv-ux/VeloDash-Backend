@@ -1,5 +1,7 @@
 import {
     bufferedPrice,
+    strippedPrice,
+    DEFAULT_AGGREGATOR_DISCOUNT_PERCENT,
     DEFAULT_PRICE_BUFFER_PERCENT,
     MAX_PRODUCTS_PER_IMPORT,
     parsePrice,
@@ -13,6 +15,48 @@ import { FulfillmentType, MerchantVerificationStatus } from "../src/models/merch
  * saw on a shelf and what the store charges when we actually buy it. Getting
  * it wrong is a loss on every order, so the arithmetic is pinned here.
  */
+
+describe("strippedPrice", () => {
+    it("takes the aggregator's markup off", () => {
+        expect(strippedPrice(11.5, 15)).toBe(9.78);
+    });
+
+    it("leaves a price alone at zero, which is what a direct scrape uses", () => {
+        expect(strippedPrice(7.99, 0)).toBe(7.99);
+        expect(strippedPrice(7.99, -5)).toBe(7.99);
+    });
+
+    it("lands under the counter price rather than over it", () => {
+        // 10.00 marked up 15% is 11.50; stripping 15% gives 9.78, not 10.00.
+        // Under is the safe side: the buffer goes on afterwards.
+        const counter = 10;
+        const menu = counter * 1.15;
+        expect(strippedPrice(menu, 15)).toBeLessThan(counter);
+    });
+
+    it("settles the floating point rather than carrying it", () => {
+        // 7.99 * 0.85 is 6.7915000000000005 in binary.
+        expect(strippedPrice(7.99, 15)).toBe(6.79);
+    });
+
+    it("never returns nothing, however deep the discount", () => {
+        expect(strippedPrice(0.5, 99)).toBeGreaterThan(0);
+    });
+
+    it("still ends above the counter once the buffer goes back on", () => {
+        // The whole point of doing both: an aggregator menu must not list
+        // below what the branch will charge us at the till.
+        const counter = 8.49;
+        const menu = Number((counter * 1.15).toFixed(2));
+        const stripped = strippedPrice(menu, DEFAULT_AGGREGATOR_DISCOUNT_PERCENT);
+        expect(bufferedPrice(stripped, DEFAULT_PRICE_BUFFER_PERCENT)).toBeGreaterThanOrEqual(counter);
+    });
+
+    it("prices a stripped menu below the untouched one", () => {
+        const menu = 13.79;
+        expect(bufferedPrice(strippedPrice(menu, 15), 7)).toBeLessThan(bufferedPrice(menu, 7));
+    });
+});
 
 describe("bufferedPrice", () => {
     it("rounds up to the next .99", () => {
@@ -291,6 +335,35 @@ describe("importStore", () => {
 
     const base = { merchantId: "store-1", storeZipCode: "32810", priceBufferPercent: 7 };
 
+    it("strips an aggregator markup before the buffer, and says so", async () => {
+        const { svc } = makeService();
+        const result = await svc.importStore({
+            ...base,
+            rows: [{ id: "c", name: "Burrito", price: 13.79 }],
+            aggregatorDiscountPercent: 15,
+            dryRun: true,
+        });
+        expect(result.aggregatorDiscountPercent).toBe(15);
+        const [item] = result.sample!;
+        expect(item.sourcePrice).toBe(13.79);
+        expect(item.shelfPrice).toBe(11.72);
+        expect(item.listedPrice).toBeLessThan(13.79);
+    });
+
+    it("defaults to taking nothing off, so a direct scrape is untouched", async () => {
+        const { svc } = makeService();
+        const result = await svc.importStore({ ...base, rows, dryRun: true });
+        expect(result.aggregatorDiscountPercent).toBe(0);
+        expect(result.sample![0].sourcePrice).toBe(result.sample![0].shelfPrice);
+    });
+
+    it("refuses a discount that would wipe the price out", async () => {
+        const { svc } = makeService();
+        await expect(
+            svc.importStore({ ...base, rows, aggregatorDiscountPercent: 100 }),
+        ).rejects.toThrow(/aggregatorDiscountPercent/);
+    });
+
     it("writes absolutely nothing on a dry run", async () => {
         const { svc, productRepo, merchantProfileRepo } = makeService();
         const result = await svc.importStore({ ...base, rows, dryRun: true });
@@ -307,8 +380,8 @@ describe("importStore", () => {
         expect(result.created).toBe(2);
         expect(result.updated).toBe(0);
         expect(result.sample).toEqual([
-            { name: "Bananas", shelfPrice: 0.69, listedPrice: 0.99 },
-            { name: "Milk", shelfPrice: 3.49, listedPrice: 3.99 },
+            { name: "Bananas", sourcePrice: 0.69, shelfPrice: 0.69, listedPrice: 0.99 },
+            { name: "Milk", sourcePrice: 3.49, shelfPrice: 3.49, listedPrice: 3.99 },
         ]);
     });
 

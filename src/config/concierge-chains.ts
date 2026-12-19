@@ -88,6 +88,21 @@ export const TIER_CLOSING_BUFFER_MINUTES: Record<ConciergeTier, number> = {
 };
 
 /**
+ * How often a shelf has to be scraped again, per tier.
+ *
+ * A grocery price moves weekly and a menu moves monthly, which is the whole
+ * reason the two differ: re-scraping a menu every week spends Apify credit on
+ * a file that has not changed, and leaving a grocery shelf a month stale
+ * prices milk at what it cost last month.
+ */
+export const TIER_REFRESH_DAYS: Record<ConciergeTier, number> = {
+    [ConciergeTier.FAST_FOOD]: 30,
+    [ConciergeTier.GROCERY_RETAIL]: 7,
+    // Over the counter prices move about as slowly as a menu does.
+    [ConciergeTier.PHARMACY_OTC]: 30,
+};
+
+/**
  * Slugs are derived rather than written out so the name stays the single
  * source of truth and the two cannot drift apart.
  */

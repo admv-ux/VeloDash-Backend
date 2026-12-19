@@ -45,6 +45,16 @@ export interface ImportStoreInput {
      * brief asks for 6-8.
      */
     priceBufferPercent?: number;
+    /**
+     * Percent taken OFF every price before the buffer, for a menu scraped
+     * from a delivery aggregator rather than the store itself.
+     *
+     * UberEats and DoorDash menus are marked up over the counter price: the
+     * restaurant raises them to cover the aggregator's cut. Import those
+     * figures untouched and we list a burrito above what the branch charges,
+     * on top of our own buffer. 0 for anything scraped from the store.
+     */
+    aggregatorDiscountPercent?: number;
     currency?: string;
     /** Already in our shape. Use this OR rows, not both. */
     products?: ScrapedProduct[];
@@ -79,16 +89,51 @@ export interface ImportResult {
     /** Image fields that did not point at an image file, so were not stored. */
     imagesIgnored: number;
     priceBufferPercent: number;
+    /** What came off an aggregator's menu price before the buffer went on. */
+    aggregatorDiscountPercent: number;
     dryRun?: boolean;
     /**
-     * The first few items as we read them, shelf price and listed price side
-     * by side. The operator checks these before committing.
+     * The first few items as we read them, with the price at each step. The
+     * operator checks these before committing.
      */
-    sample?: Array<{ name: string; shelfPrice: number; listedPrice: number }>;
+    sample?: Array<{
+        name: string;
+        /** What the file said, before anything was done to it. */
+        sourcePrice: number;
+        /** The counter price, after an aggregator markup came off. */
+        shelfPrice: number;
+        listedPrice: number;
+    }>;
 }
 
 /** The brief's midpoint. Overridable per run. */
 export const DEFAULT_PRICE_BUFFER_PERCENT = 7;
+
+/**
+ * What an aggregator menu is typically marked up by over the counter price.
+ *
+ * One figure rather than a table per chain: the markup is the aggregator's
+ * commission, which is set by the aggregator and lands within a point or two
+ * of this everywhere. The operator can override it per import, which is where
+ * a chain that is plainly different gets handled.
+ */
+export const DEFAULT_AGGREGATOR_DISCOUNT_PERCENT = 15;
+
+/**
+ * The counter price, worked back out of an aggregator's menu price.
+ *
+ * Taking 15% off a price that was marked up by 15% does not return the
+ * original, it lands a little under: 10.00 marked up is 11.50, and 11.50 less
+ * 15% is 9.78. Under is the safe side here, because the buffer is applied
+ * afterwards and puts it back above the counter.
+ */
+export function strippedPrice(menuPrice: number, discountPercent: number): number {
+    if (!(discountPercent > 0)) return menuPrice;
+    const stripped = menuPrice * (1 - discountPercent / 100);
+    // Floating point again: 7.99 * 0.85 is 6.7915000000000005, and a price
+    // carried at that precision rounds oddly later.
+    return Number(Math.max(0.01, stripped).toFixed(2));
+}
 
 /**
  * A scrape run that is too large is usually a sign the actor was pointed at a
@@ -374,6 +419,10 @@ export class CatalogueImportService {
         if (buffer < 0 || buffer > 100) {
             throw new Error("priceBufferPercent must be between 0 and 100");
         }
+        const aggregatorDiscount = input.aggregatorDiscountPercent ?? 0;
+        if (aggregatorDiscount < 0 || aggregatorDiscount >= 100) {
+            throw new Error("aggregatorDiscountPercent must be between 0 and 99");
+        }
         if (!input.storeZipCode?.trim()) {
             throw new Error("storeZipCode is required: dispatch matches drivers against it");
         }
@@ -454,6 +503,7 @@ export class CatalogueImportService {
             restrictedSkipped,
             imagesIgnored: 0,
             priceBufferPercent: buffer,
+            aggregatorDiscountPercent: aggregatorDiscount,
             ...(input.dryRun ? { dryRun: true, sample: [] } : {}),
         };
 
@@ -478,12 +528,17 @@ export class CatalogueImportService {
                 result.skipped.push({ externalId, reason: "missing name" });
                 continue;
             }
-            const shelf = Number(raw.price);
-            if (!Number.isFinite(shelf) || shelf <= 0) {
+            const listed = Number(raw.price);
+            if (!Number.isFinite(listed) || listed <= 0) {
                 result.skipped.push({ externalId, reason: `unusable price: ${raw.price}` });
                 continue;
             }
 
+            // An aggregator menu is marked up before we ever see it, so the
+            // markup comes off first and the buffer goes on the counter price
+            // underneath it. Both at once would list a burrito at a third
+            // over what the branch charges.
+            const shelf = strippedPrice(listed, aggregatorDiscount);
             const price = bufferedPrice(shelf, buffer);
             // A field that held a page rather than a picture is dropped and
             // counted, so a catalogue of grey boxes has a stated reason.
@@ -496,6 +551,7 @@ export class CatalogueImportService {
                 if (result.sample!.length < 5) {
                     result.sample!.push({
                         name: raw.name.trim(),
+                        sourcePrice: listed,
                         shelfPrice: shelf,
                         listedPrice: price,
                     });
@@ -547,6 +603,7 @@ export class CatalogueImportService {
             updated: result.updated,
             skipped: result.skipped.length,
             buffer,
+            aggregatorDiscount,
         });
         return result;
     }

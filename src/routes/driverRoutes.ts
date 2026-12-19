@@ -829,6 +829,28 @@ router.post("/deliveries/:orderId/pod", driverRole, deliveryController.savePodPh
 
 /**
  * @openapi
+ * /driver/deliveries/{orderId}/arrived:
+ *   post:
+ *     tags: [Driver]
+ *     summary: Say you are at a concierge store, with the bay number
+ *     description: >
+ *       For a prepaid store pickup only. A curbside order is handed over to
+ *       whoever placed it, and that is us, so the driver tells us the bay and
+ *       the team checks them in with the store.
+ *     responses:
+ *       200:
+ *         description: Recorded
+ *       400:
+ *         description: Not this driver's delivery, or not a concierge pickup
+ */
+router.post(
+    "/deliveries/:orderId/arrived",
+    driverRole,
+    deliveryController.conciergeArrived,
+);
+
+/**
+ * @openapi
  * /driver/deliveries/{orderId}/report-store-delay:
  *   post:
  *     tags: [Driver]

@@ -71,6 +71,9 @@ function card(o: any) {
         conciergeUnclaimedAlertAt: o.conciergeUnclaimedAlertAt,
         conciergeDispatchBoostedAt: o.conciergeDispatchBoostedAt,
         conciergeDispatchBoost: Number(o.conciergeDispatchBoost || 0),
+        conciergeArrivedAt: o.conciergeArrivedAt,
+        conciergeStallNumber: o.conciergeStallNumber,
+        conciergeCheckedInAt: o.conciergeCheckedInAt,
         conciergeStoreDelayReportedAt: o.conciergeStoreDelayReportedAt,
         conciergeStoreDelayNote: o.conciergeStoreDelayNote,
         readyAt: o.readyAt,
@@ -104,11 +107,15 @@ export class ConciergeController {
             // And the ones where a driver is standing at a counter with
             // nothing on it. Same screen, same reason.
             const storeDelays = await conciergeService.storeDelays();
+            // And the ones sitting in a numbered bay waiting for us to tell
+            // the store they are there, which only we can do.
+            const awaitingCheckIn = await conciergeService.awaitingCheckIn();
             return res.json({
                 contact,
                 orders: orders.map(card),
                 unclaimed: unclaimed.map(card),
                 storeDelays: storeDelays.map(card),
+                awaitingCheckIn: awaitingCheckIn.map(card),
                 maxDispatchBoost: MAX_DISPATCH_BOOST,
                 hotFoodPlaceBeforeMinutes: HOT_FOOD_PLACE_BEFORE_MINUTES,
                 total: orders.length,
@@ -149,6 +156,31 @@ export class ConciergeController {
                 return res.status(400).json({ message });
             }
             log.error("Error pausing a concierge store", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /** We told the store the driver is in the bay. */
+    checkIn = async (req: AuthRequest, res: Response) => {
+        try {
+            const order = await conciergeService.markCheckedIn(
+                req.params.id,
+                req.user?.id ?? null,
+            );
+            return res.json({
+                message: "The driver has been told",
+                checkedInAt: order.conciergeCheckedInAt,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("not found") ||
+                message.includes("not a concierge") ||
+                message.includes("has not said")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error checking a driver in", { error: message });
             return res.status(500).json({ message: "Internal server error" });
         }
     };

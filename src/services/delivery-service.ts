@@ -2,7 +2,7 @@ import { Not, In } from "typeorm";
 import { AppDataSource } from "../db/data-source";
 import { Order, OrderStatus, DeliveryType, OrderCancelledBy, OrderPaymentMethod, PickupHandoffType } from "../models/order";
 import { zipsAreNear, normaliseZip } from "../config/concierge-chains";
-import { formatWindowRange } from "./concierge-service";
+import { formatWindowRange, conciergeService } from "./concierge-service";
 import { OrderStatusHistory } from "../models/order-status-history";
 import { MerchantProfile } from "../models/merchant-profile";
 import { User } from "../models/user";
@@ -419,6 +419,15 @@ export class DeliveryService {
         await this.orderRepo.save(order);
         await this.recordStatusChange(orderId, fromStatus, OrderStatus.READY_FOR_DELIVERY, driverId, "driver", reason || "Driver cancelled assignment");
 
+        // A concierge job dropped at this point leaves shopping we have
+        // already paid for sitting on a shelf, so it goes straight back out to
+        // the whole area with a little more on it rather than queueing behind
+        // the local first refusal all over again.
+        const isConciergePickup = !!order.storeZipCode;
+        if (isConciergePickup) {
+            await conciergeService.redispatchAfterCancel(orderId);
+        }
+
         // Emit WebSocket event for real-time tracking
         emitOrderEvent(orderId, "order:status", {
             orderId,
@@ -427,13 +436,18 @@ export class DeliveryService {
         });
 
         // Notify merchant
-        await this.notificationService.notify(
-            order.merchantId,
-            NotificationType.ORDER_CANCELLED,
-            "Driver Assignment Cancelled ⚠️",
-            `The driver assigned to order #${order.orderNumber} has cancelled. The order is back in the delivery pool.`,
-            { orderId, orderNumber: order.orderNumber, status: OrderStatus.READY_FOR_DELIVERY }
-        );
+        // The merchant of a concierge pickup is a storefront we created, with
+        // nobody behind it to read this. The desk hears about it through the
+        // queue instead.
+        if (!isConciergePickup) {
+            await this.notificationService.notify(
+                order.merchantId,
+                NotificationType.ORDER_CANCELLED,
+                "Driver Assignment Cancelled ⚠️",
+                `The driver assigned to order #${order.orderNumber} has cancelled. The order is back in the delivery pool.`,
+                { orderId, orderNumber: order.orderNumber, status: OrderStatus.READY_FOR_DELIVERY }
+            );
+        }
 
         log.info("Delivery assignment cancelled by driver", { orderId, driverId, reason });
 

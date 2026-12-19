@@ -1772,6 +1772,7 @@ router.post("/concierge/orders/:id/refund-part", adminRole, conciergeController.
 router.post("/concierge/orders/:id/note", adminRole, conciergeController.setStaffNote);
 // A large first order, held until somebody confirms the customer is real.
 router.post("/concierge/orders/:id/verify", adminRole, conciergeController.verifyCustomer);
+router.post("/concierge/orders/:id/checked-in", adminRole, conciergeController.checkIn);
 router.get("/concierge/accounts", adminRole, conciergeController.storeAccounts);
 router.post("/concierge/accounts", adminRole, conciergeController.addStoreAccount);
 router.post("/concierge/accounts/:id/use", adminRole, conciergeController.useStoreAccount);

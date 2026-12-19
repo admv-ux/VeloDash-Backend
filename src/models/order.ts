@@ -391,6 +391,25 @@ export class Order {
     @Column({ type: "decimal", precision: 10, scale: 2, default: 0 })
     conciergeDispatchBoost: number;
 
+    /**
+     * When the driver said they were at the store.
+     *
+     * A curbside order is collected by whoever placed it checking in, and the
+     * order was placed on our account, not the driver's. So the driver says
+     * they are in the stall and the desk does the checking in: without this
+     * the driver sits in a numbered bay that nobody has been told about.
+     */
+    @Column({ type: "timestamp", nullable: true })
+    conciergeArrivedAt: Date | null;
+
+    /** Which bay they parked in, which is what the store asks for. */
+    @Column({ type: "varchar", length: 20, nullable: true })
+    conciergeStallNumber: string | null;
+
+    /** When the desk confirmed it had told the store they were there. */
+    @Column({ type: "timestamp", nullable: true })
+    conciergeCheckedInAt: Date | null;
+
     /** When a driver told us the store was not ready for them. */
     @Column({ type: "timestamp", nullable: true })
     conciergeStoreDelayReportedAt: Date | null;

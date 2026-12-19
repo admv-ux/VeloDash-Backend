@@ -94,6 +94,16 @@ export const UNCLAIMED_ALERT_MINUTES = 12;
 /** Ceiling on a single dispatch boost, so a slip of the keyboard cannot pay out a fortune. */
 export const MAX_DISPATCH_BOOST = 50;
 
+/**
+ * Added automatically when a driver drops a concierge job.
+ *
+ * Small on purpose. The point is not the money, it is that the job jumps to
+ * every driver in the sorting area at once instead of waiting out the local
+ * first refusal again: the shopping is already bought and sitting on a shelf,
+ * and the window does not pause while we look for somebody else.
+ */
+export const CANCEL_REDISPATCH_BOOST = 3;
+
 const SLOT_STEP_MINUTES = 60;
 
 /** How many windows to offer. Four covers most of a working day. */
@@ -680,6 +690,45 @@ export class ConciergeService {
     }
 
     /**
+     * A driver dropped a job the store has already packed.
+     *
+     * Nobody has to notice for this to happen: the job is opened to the whole
+     * area immediately and the pay goes up a little, because the alternative
+     * is a bag of groceries going warm on a shelf while the clock runs. The
+     * desk is told, and can still boost it further by hand.
+     */
+    async redispatchAfterCancel(orderId: string): Promise<Order | null> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order || !order.storeZipCode) return null;
+
+        const raised = Math.min(
+            MAX_DISPATCH_BOOST,
+            Number(order.conciergeDispatchBoost || 0) + CANCEL_REDISPATCH_BOOST,
+        );
+        order.conciergeDispatchBoost = Math.round(raised * 100) / 100;
+        order.conciergeDispatchBoostedAt = new Date();
+        // Back on the desk's urgent list even if it was flagged once before,
+        // because a dropped job is a new problem, not the old one continuing.
+        order.conciergeUnclaimedAlertAt = new Date();
+        // A driver who gave up at the counter tells us nothing about the next
+        // one, and leaving it set would keep the order on the delay list.
+        order.conciergeStoreDelayReportedAt = null;
+        order.conciergeStoreDelayNote = null;
+        const saved = await this.orderRepo.save(order);
+        await this.record(
+            saved,
+            saved.status,
+            saved.status,
+            null,
+            `Driver dropped it, reopened to the whole area with ${order.conciergeDispatchBoost} on the pay`,
+        );
+        log.warn("Concierge job reopened after a driver cancelled", {
+            orderId, zip: order.storeZipCode, boost: order.conciergeDispatchBoost,
+        });
+        return saved;
+    }
+
+    /**
      * The driver says the store is not ready for them.
      *
      * Recorded rather than acted on automatically: whether to wait, to chase
@@ -718,6 +767,95 @@ export class ConciergeService {
         log.warn("Driver reported a concierge store delay", {
             orderId, orderNumber: order.orderNumber, zip: order.storeZipCode,
         });
+        return saved;
+    }
+
+    /**
+     * The driver is at the store, in a numbered bay or at the counter.
+     *
+     * Curbside is the case that needs it: the order was placed on our account,
+     * so the store's "I have arrived" button is ours to press, not the
+     * driver's. First tap wins, and a stall number sent later still lands, so
+     * a driver who taps before reading the bay sign is not stuck.
+     */
+    async markArrived(
+        orderId: string,
+        driverId: string,
+        stall: string | null,
+    ): Promise<Order> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order) throw new Error("Order not found");
+        if (order.driverId !== driverId) throw new Error("This delivery is not yours");
+        if (!order.storeZipCode) throw new Error("Order is not a concierge pickup");
+
+        const bay = stall?.trim().slice(0, 20) || null;
+        const first = !order.conciergeArrivedAt;
+        if (first) order.conciergeArrivedAt = new Date();
+        if (bay) order.conciergeStallNumber = bay;
+
+        const saved = await this.orderRepo.save(order);
+        if (first || bay) {
+            await this.record(
+                saved,
+                saved.status,
+                saved.status,
+                driverId,
+                bay ? `Driver is at the store, bay ${bay}` : "Driver is at the store",
+            );
+        }
+        log.info("Driver arrived at a concierge store", {
+            orderId, orderNumber: order.orderNumber, stall: bay,
+        });
+        return saved;
+    }
+
+    /** Jobs where a driver is waiting to be checked in with the store. */
+    async awaitingCheckIn(): Promise<Order[]> {
+        return this.orderRepo.find({
+            where: {
+                status: OrderStatus.DRIVER_ASSIGNED,
+                conciergeArrivedAt: Not(IsNull()),
+                conciergeCheckedInAt: IsNull(),
+            },
+            relations: { customer: true, merchant: { merchantProfile: true } },
+            order: { conciergeArrivedAt: "ASC" },
+        });
+    }
+
+    /** The desk told the store the driver is here. */
+    async markCheckedIn(orderId: string, adminId: string | null): Promise<Order> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order) throw new Error("Order not found");
+        if (!order.storeZipCode) throw new Error("Order is not a concierge pickup");
+        if (!order.conciergeArrivedAt) {
+            throw new Error("The driver has not said they are at the store yet");
+        }
+        if (order.conciergeCheckedInAt) return order;
+
+        order.conciergeCheckedInAt = new Date();
+        const saved = await this.orderRepo.save(order);
+        await this.record(
+            saved,
+            saved.status,
+            saved.status,
+            adminId,
+            order.conciergeStallNumber
+                ? `Checked in with the store, bay ${order.conciergeStallNumber}`
+                : "Checked in with the store",
+        );
+        // The driver is sitting in a car park waiting to hear this, so it is
+        // pushed rather than left for them to notice.
+        if (order.driverId) {
+            await this.notifications.notify(
+                order.driverId,
+                NotificationType.ORDER_READY,
+                "Checked in with the store",
+                order.conciergeStallNumber
+                    ? `The store knows you are in bay ${order.conciergeStallNumber}. They are bringing it out.`
+                    : "The store knows you are there. They are bringing it out.",
+                { orderId: order.id, orderNumber: order.orderNumber },
+            );
+        }
         return saved;
     }
 

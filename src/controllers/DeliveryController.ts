@@ -267,6 +267,44 @@ export class DeliveryController {
      * POST /driver/deliveries/:orderId/report-store-delay
      * The driver is at the store and the order is not ready for them.
      */
+    /**
+     * The driver is at a concierge store.
+     *
+     * Curbside is why this exists: the store is told somebody has arrived by
+     * whoever placed the order, and that is us, not the driver. So the tap
+     * puts them on the desk's screen rather than doing anything at the store
+     * on its own.
+     */
+    conciergeArrived = async (req: AuthRequest, res: Response) => {
+        try {
+            const driverId = req.user?.id;
+            if (!driverId) return res.status(401).json({ message: "User ID required" });
+
+            const order = await conciergeService.markArrived(
+                req.params.orderId,
+                driverId,
+                typeof req.body?.stall === "string" ? req.body.stall : null,
+            );
+            return res.json({
+                message: "The team is checking you in with the store.",
+                arrivedAt: order.conciergeArrivedAt,
+                stallNumber: order.conciergeStallNumber,
+                checkedInAt: order.conciergeCheckedInAt,
+            });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("not found") ||
+                message.includes("not yours") ||
+                message.includes("not a concierge")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error recording a driver arrival", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
     reportStoreDelay = async (req: AuthRequest, res: Response) => {
         try {
             const driverId = req.user?.id;

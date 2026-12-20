@@ -8,10 +8,18 @@ import { ProductService } from "../src/services/product-service";
  * screen in the app. The match must never be case sensitive again.
  */
 
-function harness(slugs: string[], rows?: Array<{ slug: string; name?: string }>, one: any = null) {
+function harness(
+    slugs: string[],
+    rows?: Array<{ slug: string; name?: string }>,
+    one: any = null,
+    shelves: Array<{ category: string; tier: string }> = [],
+) {
     const svc = Object.create(ProductService.prototype) as any;
     const wheres: Array<{ sql: string; params: any }> = [];
     const qb: any = {
+        select: () => qb,
+        addSelect: () => qb,
+        innerJoin: () => qb,
         leftJoinAndSelect: () => qb,
         where: () => qb,
         andWhere: (sql: string, params?: any) => {
@@ -23,6 +31,7 @@ function harness(slugs: string[], rows?: Array<{ slug: string; name?: string }>,
         skip: () => qb,
         take: () => qb,
         getManyAndCount: async () => [[], 0],
+        getRawMany: async () => shelves,
     };
     svc.productRepo = { createQueryBuilder: () => qb };
     svc.productCategoryRepo = {
@@ -33,7 +42,7 @@ function harness(slugs: string[], rows?: Array<{ slug: string; name?: string }>,
 }
 
 const categoryClause = (wheres: Array<{ sql: string; params: any }>) =>
-    wheres.find((w) => w.sql.includes("category"));
+    wheres.find((w) => w.sql.includes("LOWER(product.category)"));
 
 describe("filtering products by category", () => {
     it("lowercases both sides for a single category", async () => {
@@ -105,5 +114,123 @@ describe("matching a category by its display name as well as its slug", () => {
         await svc.getProducts({ category: "grocery" });
         const clause = categoryClause(wheres);
         expect(clause!.params.category).toBe("snacks");
+    });
+});
+
+/**
+ * A shelf with no category row behind it is still a shelf.
+ *
+ * The screens ask by TYPE and the type lives on the category row, so a
+ * catalogue imported before imports registered their own shelves left the
+ * grocery screen resolving to nothing and coming back empty with the items
+ * sitting right there. Reading the shelves off the products themselves
+ * means nothing is ever unreachable, registered or not.
+ */
+describe("shelves a concierge store stocks but nobody registered", () => {
+    const shelf = (category: string, tier = "grocery_retail") => ({ category, tier });
+
+    it("finds a grocery shelf that has no category row", async () => {
+        const { svc, wheres } = harness([], [], null, [shelf("Dairy & Eggs"), shelf("Snacks")]);
+        await svc.getProducts({ category: "grocery" });
+        expect(categoryClause(wheres)!.params.categorySlugs).toEqual(["dairy & eggs", "snacks"]);
+    });
+
+    it("adds them to the registered rows rather than replacing them", async () => {
+        const { svc, wheres } = harness([], [{ slug: "snacks", name: "Snacks" }], null, [
+            shelf("Dairy & Eggs"),
+            shelf("Snacks"),
+        ]);
+        await svc.getProducts({ category: "grocery" });
+        const got = categoryClause(wheres)!.params.categorySlugs;
+        expect(got).toContain("snacks");
+        expect(got).toContain("dairy & eggs");
+        // "Snacks" is both a row name and a shelf: once, not twice.
+        expect(got.filter((v: string) => v === "snacks")).toHaveLength(1);
+    });
+
+    it("keeps each screen to its own tier", async () => {
+        const { svc, wheres } = harness([], [], null, [shelf("Burgers", "fast_food")]);
+        await svc.getProducts({ category: "food" });
+        expect(categoryClause(wheres)!.params.category).toBe("burgers");
+    });
+
+    it("asks for nothing when the type is not a concierge screen", async () => {
+        const { svc, wheres } = harness(["marketplace"], undefined, null, [shelf("Dairy & Eggs")]);
+        await svc.getProducts({ category: "marketplace" });
+        // Only the registered row: a grocery shelf is not a marketplace shelf.
+        expect(categoryClause(wheres)!.params.category).toBe("marketplace");
+    });
+});
+
+describe("the category list the screens draw their chips from", () => {
+    function listHarness(
+        active: Array<{ id: string; slug: string; name: string; type: string; isActive: boolean }>,
+        shelves: Array<{ category: string; tier: string }>,
+    ) {
+        const svc = Object.create(ProductService.prototype) as any;
+        const qb: any = {
+            select: () => qb,
+            addSelect: () => qb,
+            innerJoin: () => qb,
+            where: () => qb,
+            andWhere: () => qb,
+            getRawMany: async () => shelves,
+        };
+        svc.productRepo = { createQueryBuilder: () => qb };
+        svc.productCategoryRepo = { find: async ({ where }: any) => (where.isActive ? active : []) };
+        return svc;
+    }
+
+    const row = (slug: string, name: string, type: string) => ({
+        id: slug,
+        slug,
+        name,
+        type,
+        isActive: true,
+    });
+
+    it("offers an unregistered shelf under the screen its store belongs to", async () => {
+        const svc = listHarness(
+            [row("marketplace", "Marketplace", "marketplace")],
+            [{ category: "Dairy & Eggs", tier: "grocery_retail" }],
+        );
+        const got = await svc.getAvailableCategories();
+        const derived = got.find((c: any) => c.name === "Dairy & Eggs");
+        expect(derived).toEqual({
+            id: "Dairy & Eggs",
+            slug: "Dairy & Eggs",
+            name: "Dairy & Eggs",
+            icon: null,
+            type: "grocery",
+            isActive: true,
+        });
+    });
+
+    it("never lists a shelf twice when its row already exists", async () => {
+        const svc = listHarness(
+            [row("dairy-and-eggs", "Dairy & Eggs", "grocery")],
+            [{ category: "Dairy & Eggs", tier: "grocery_retail" }],
+        );
+        const got = await svc.getAvailableCategories();
+        expect(got.filter((c: any) => c.name === "Dairy & Eggs")).toHaveLength(1);
+        expect(got[0].id).toBe("dairy-and-eggs");
+    });
+
+    it("matches an existing row whatever its case", async () => {
+        const svc = listHarness(
+            [row("snacks", "snacks", "grocery")],
+            [{ category: "Snacks", tier: "grocery_retail" }],
+        );
+        const got = await svc.getAvailableCategories();
+        expect(got).toHaveLength(1);
+    });
+
+    it("skips a store with a tier nobody recognises", async () => {
+        const svc = listHarness(
+            [row("marketplace", "Marketplace", "marketplace")],
+            [{ category: "Mystery", tier: "unknown_tier" }],
+        );
+        const got = await svc.getAvailableCategories();
+        expect(got).toHaveLength(1);
     });
 });

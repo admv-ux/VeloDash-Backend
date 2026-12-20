@@ -4,7 +4,7 @@ import { MerchantProfile, FulfillmentType, MerchantVerificationStatus } from "..
 import { createServiceLogger } from "../utils/logger";
 import { restrictedReason } from "../config/restricted-items";
 import { ProductCategory as ProductCategoryEntity } from "../models/product-category";
-import { ConciergeTier } from "../config/concierge-chains";
+import { ConciergeTier, screenForTier } from "../config/concierge-chains";
 
 const log = createServiceLogger("CatalogueImport");
 
@@ -278,19 +278,7 @@ function normaliseCategory(raw: string | null | undefined): string | null {
  * perfectly reachable by typing "Dairy & Eggs" into the category route.
  */
 export function categoryTypeForTier(tier: ConciergeTier | null | undefined): string {
-    switch (tier) {
-        case ConciergeTier.FAST_FOOD:
-            return "food";
-        case ConciergeTier.PHARMACY_OTC:
-            return "pharmacy";
-        case ConciergeTier.GROCERY_RETAIL:
-            return "grocery";
-        default:
-            // A storefront with no tier is not a concierge shelf, and
-            // guessing "grocery" would put a random import on the grocery
-            // screen. Marketplace is where an untyped listing already lives.
-            return "marketplace";
-    }
+    return screenForTier(tier) ?? "marketplace";
 }
 
 /** A URL-safe slug for a shelf name a scrape handed us. */

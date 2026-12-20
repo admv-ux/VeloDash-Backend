@@ -347,3 +347,37 @@ export function nearbyZipRule(zip: string | null | undefined): {
     if (area) for (const z of area.zips) zips.add(z);
     return { zips: [...zips], prefix: target.slice(0, 3) };
 }
+
+/**
+ * The tier behind a screen's name.
+ *
+ * The app asks for "grocery", "food" or "pharmacy"; a store carries a tier.
+ * One map, so the products endpoint, the stores endpoint and the shelf
+ * lookup cannot drift apart.
+ */
+export function tierForScreen(screen: string | null | undefined): ConciergeTier | null {
+    switch ((screen || "").toLowerCase()) {
+        case "grocery":
+            return ConciergeTier.GROCERY_RETAIL;
+        case "food":
+            return ConciergeTier.FAST_FOOD;
+        case "pharmacy":
+            return ConciergeTier.PHARMACY_OTC;
+        default:
+            return null;
+    }
+}
+
+/** The inverse: the screen a tier's stores belong on. */
+export function screenForTier(tier: ConciergeTier | null | undefined): string | null {
+    switch (tier) {
+        case ConciergeTier.GROCERY_RETAIL:
+            return "grocery";
+        case ConciergeTier.FAST_FOOD:
+            return "food";
+        case ConciergeTier.PHARMACY_OTC:
+            return "pharmacy";
+        default:
+            return null;
+    }
+}

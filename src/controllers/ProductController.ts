@@ -6,22 +6,10 @@ import { SearchService } from "../services/search-service";
 import { createServiceLogger } from "../utils/logger";
 
 import { conciergeService } from "../services/concierge-service";
-import { ConciergeTier } from "../config/concierge-chains";
+import { tierForScreen } from "../config/concierge-chains";
 
 const log = createServiceLogger("ProductController");
 
-/**
- * Which concierge shelf each app screen is asking about.
- *
- * The screens speak in category types ("grocery", "food", "pharmacy") and
- * the storefronts are filed by tier, so the two have to be joined up
- * somewhere. Here, once, rather than in three screens.
- */
-const TIER_BY_SCREEN: Record<string, ConciergeTier> = {
-    grocery: ConciergeTier.GROCERY_RETAIL,
-    food: ConciergeTier.FAST_FOOD,
-    pharmacy: ConciergeTier.PHARMACY_OTC,
-};
 
 export class ProductController {
     private productService = new ProductService();
@@ -59,7 +47,7 @@ export class ProductController {
         try {
             const zip = (req.query.zip as string) || "";
             const typeParam = ((req.query.type as string) || "").toLowerCase();
-            const tier = TIER_BY_SCREEN[typeParam] ?? null;
+            const tier = tierForScreen(typeParam);
             if (!zip) return res.status(200).json({ stores: [] });
             const stores = await conciergeService.storesNearZip(zip, tier);
             return res.status(200).json({ stores });

@@ -17,7 +17,7 @@ import { In, Not } from "typeorm";
 import { Order, OrderStatus } from "../models/order";
 import { merchantAccessService } from "./merchant-access-service";
 import { FulfillmentType } from "../models/merchant-profile";
-import { nearbyZipRule } from "../config/concierge-chains";
+import { nearbyZipRule, screenForTier, tierForScreen } from "../config/concierge-chains";
 
 const log = createServiceLogger("ProductService");
 
@@ -213,7 +213,11 @@ export class ProductService {
         });
 
         if (activeRows.length > 0) {
-            return [...activeRows.map(toDto), ...pendingRows.map(toDto)];
+            return [
+                ...activeRows.map(toDto),
+                ...pendingRows.map(toDto),
+                ...(await this.unregisteredShelves(activeRows)),
+            ];
         }
 
         // Fallback to in-code enum when DB has no active categories at all
@@ -227,6 +231,42 @@ export class ProductService {
         }));
 
         return [...enumFallback, ...pendingRows.map(toDto)];
+    }
+
+
+    /**
+     * Shelves a concierge storefront stocks that no category row names yet.
+     *
+     * The screens draw their chips from this list, so a shelf missing a row
+     * meant a screen with no way to reach items that were plainly there.
+     * Registering the shelves (on import, or by the button) is still what
+     * gives them an icon and a tidy name; this only makes sure nothing is
+     * unreachable in the meantime.
+     *
+     * Carries no id, because there is no row to edit or delete. The admin's
+     * own category list comes from /admin/product-categories and is not
+     * touched by this.
+     */
+    private async unregisteredShelves(known: ProductCategoryEntity[]): Promise<Array<{
+        id: string;
+        slug: string;
+        name: string;
+        icon: string | null;
+        type: string;
+        isActive: boolean;
+    }>> {
+        const taken = new Set(
+            known.flatMap((c) => [c.slug, c.name]).filter(Boolean).map((v) => v.toLowerCase()),
+        );
+        const out: Array<{ id: string; slug: string; name: string; icon: string | null; type: string; isActive: boolean }> = [];
+        for (const { category, screen } of await this.conciergeShelfRows(null)) {
+            if (taken.has(category.toLowerCase())) continue;
+            taken.add(category.toLowerCase());
+            // The name doubles as the slug: product.category is this text,
+            // and the filter matches either, case insensitively.
+            out.push({ id: category, slug: category, name: category, icon: null, type: screen, isActive: true });
+        }
+        return out;
     }
 
     // ── Create ──────────────────────────────────────────────────────
@@ -569,6 +609,50 @@ export class ProductService {
     }
 
     /**
+     * The shelves a concierge storefront of this screen's tier actually
+     * stocks, read off the products themselves.
+     *
+     * An import registers a category row for every shelf it uses, but a
+     * catalogue brought in before that landed left none behind, and a row
+     * can always be deleted by hand. Either way the screen resolved to
+     * nothing and came back empty with the items sitting right there in the
+     * database. Asking the products what they are filed under cannot go
+     * stale, so the screen heals itself and the registered rows are only
+     * about naming, ordering and icons.
+     *
+     * Free text, exactly as the shop files it ("Dairy & Eggs"), because that
+     * is what the products carry and the filter is case insensitive.
+     */
+    private async conciergeShelves(screen: string): Promise<string[]> {
+        const tier = tierForScreen(screen);
+        if (!tier) return [];
+        const rows = await this.conciergeShelfRows(tier);
+        return rows.map((r) => r.category);
+    }
+
+    /** One pass over the concierge shelves, optionally narrowed to a tier. */
+    private async conciergeShelfRows(
+        tier: string | null,
+    ): Promise<Array<{ category: string; screen: string }>> {
+        const qb = this.productRepo
+            .createQueryBuilder("product")
+            .select("DISTINCT TRIM(product.category)", "category")
+            .addSelect("mp.conciergeTier", "tier")
+            .innerJoin(MerchantProfile, "mp", 'mp."userId" = product."merchantId"')
+            .where("product.deletedAt IS NULL")
+            .andWhere("mp.fulfillmentType = :concierge", {
+                concierge: FulfillmentType.CONCIERGE_PICKUP,
+            })
+            .andWhere("mp.conciergeTier IS NOT NULL")
+            .andWhere("COALESCE(TRIM(product.category), '') <> ''");
+        if (tier) qb.andWhere("mp.conciergeTier = :tier", { tier });
+        const rows = await qb.getRawMany<{ category: string; tier: string }>();
+        return rows
+            .map((r) => ({ category: (r.category || "").trim(), screen: screenForTier(r.tier as never) || "" }))
+            .filter((r) => r.category && r.screen);
+    }
+
+    /**
      * Resolve a category param: if it matches a category type (food, grocery, pharmacy, etc.)
      * return all sub-category slugs under that type. Otherwise return the slug as-is.
      */
@@ -591,8 +675,22 @@ export class ProductService {
             // its category row is slugged "dairy-eggs", and matching only the
             // slug made every imported grocery item invisible on the grocery
             // screen while still being reachable by typing the name.
-            const slugs = rows.flatMap((r) => [r.slug, r.name]).filter(Boolean);
-            log.info(`[resolveCategorySlugs] type="${lower}" resolved to ${rows.length} categories`);
+            const shelves = await this.conciergeShelves(lower);
+            // Deduped without regard to case, because a row's slug, that same
+            // row's display name and the shelf text on the products are three
+            // spellings of one thing and the match below lowercases anyway.
+            const seen = new Set<string>();
+            const slugs: string[] = [];
+            for (const value of [...rows.flatMap((r) => [r.slug, r.name]), ...shelves]) {
+                if (!value) continue;
+                const key = value.toLowerCase();
+                if (seen.has(key)) continue;
+                seen.add(key);
+                slugs.push(value);
+            }
+            log.info(
+                `[resolveCategorySlugs] type="${lower}" resolved to ${rows.length} categories and ${shelves.length} shelves`,
+            );
             if (slugs.length > 0) {
                 return { slugs, isType: true };
             }

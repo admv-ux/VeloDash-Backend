@@ -431,6 +431,29 @@ export class ConciergeController {
         }
     };
 
+    /**
+     * Make every already-imported shelf browsable.
+     *
+     * Catalogues brought in before imports registered their own shelves
+     * left no category rows behind, so the grocery, food and pharmacy
+     * screens resolved to nothing and came back empty with the products
+     * sitting right there. Safe to press twice.
+     */
+    registerShelves = async (_req: AuthRequest, res: Response) => {
+        try {
+            const result = await catalogueImportService.registerImportedShelves();
+            return res.json({
+                ...result,
+                message: result.added
+                    ? `${result.added} shelf/shelves registered out of ${result.shelves} found.`
+                    : `Nothing to do: all ${result.shelves} shelf/shelves were already registered.`,
+            });
+        } catch (error) {
+            log.error("Error registering imported shelves", { error: (error as Error).message });
+            return res.status(400).json({ message: (error as Error).message });
+        }
+    };
+
     /** One storefront's own sign, which overrides its chain's. */
     setStoreLogo = async (req: AuthRequest, res: Response) => {
         try {

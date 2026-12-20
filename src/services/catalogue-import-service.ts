@@ -492,6 +492,60 @@ export class CatalogueImportService {
     }
 
     /**
+     * Register every shelf already imported, for the screens to find.
+     *
+     * An import registers its own shelves now, but the catalogues brought in
+     * before that landed left no category rows behind, so the grocery, food
+     * and pharmacy screens resolved to nothing and came back empty with the
+     * products sitting right there in the database.
+     *
+     * Idempotent and repeatable, so it is a button the desk can press rather
+     * than a migration that runs once and is never seen again. It reads what
+     * is actually on the shelves rather than a list somebody maintains.
+     */
+    async registerImportedShelves(): Promise<{
+        byType: Record<string, number>;
+        added: number;
+        shelves: number;
+    }> {
+        const stores = await this.merchantProfileRepo.find({
+            where: { fulfillmentType: FulfillmentType.CONCIERGE_PICKUP },
+        });
+
+        // Shelf names, grouped by the screen their store belongs on. A store
+        // with no tier is skipped: guessing would drop a random import onto
+        // the grocery screen.
+        const byType = new Map<string, Set<string>>();
+        for (const store of stores) {
+            if (!store.conciergeTier) continue;
+            const type = categoryTypeForTier(store.conciergeTier);
+            const rows = await this.productRepo.find({
+                where: { merchantId: store.userId },
+                select: ["category"],
+            });
+            for (const row of rows) {
+                const name = normaliseCategory(row.category);
+                if (!name) continue;
+                if (!byType.has(type)) byType.set(type, new Set());
+                byType.get(type)!.add(name);
+            }
+        }
+
+        const counts: Record<string, number> = {};
+        let added = 0;
+        let shelves = 0;
+        for (const [type, names] of byType) {
+            shelves += names.size;
+            const n = await this.ensureCategories([...names], type);
+            counts[type] = n;
+            added += n;
+        }
+
+        log.info("Registered imported shelves", { added, shelves, byType: counts });
+        return { byType: counts, added, shelves };
+    }
+
+    /**
      * Import one store's catalogue.
      *
      * Idempotent per item: an item already carrying the store's external id

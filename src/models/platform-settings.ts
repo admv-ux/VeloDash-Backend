@@ -369,6 +369,21 @@ export class PlatformSettings {
     @Column({ type: "varchar", length: 120, default: "Exclusive deals and discounts" })
     shopDealsSignupLabel: string;
 
+    /**
+     * A mark for each concierge chain, keyed by chain slug.
+     *
+     * One place to set all of them, because a storefront is created per zip
+     * and there will be far more storefronts than chains: a Walmart in
+     * Apopka and a Walmart in Burbank are different shops and the same
+     * logo. A storefront may still override it on its own row, which is what
+     * a franchise with its own sign needs.
+     *
+     * JSON rather than a table because it is a lookup the admin edits as one
+     * list and nothing ever joins against it.
+     */
+    @Column({ type: "jsonb", default: () => "'{}'::jsonb" })
+    conciergeChainLogos: Record<string, string>;
+
     @Column({ type: "boolean", default: true })
     isActive: boolean;
 

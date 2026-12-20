@@ -5,7 +5,23 @@ import { UploadService } from "../services/upload-service";
 import { SearchService } from "../services/search-service";
 import { createServiceLogger } from "../utils/logger";
 
+import { conciergeService } from "../services/concierge-service";
+import { ConciergeTier } from "../config/concierge-chains";
+
 const log = createServiceLogger("ProductController");
+
+/**
+ * Which concierge shelf each app screen is asking about.
+ *
+ * The screens speak in category types ("grocery", "food", "pharmacy") and
+ * the storefronts are filed by tier, so the two have to be joined up
+ * somewhere. Here, once, rather than in three screens.
+ */
+const TIER_BY_SCREEN: Record<string, ConciergeTier> = {
+    grocery: ConciergeTier.GROCERY_RETAIL,
+    food: ConciergeTier.FAST_FOOD,
+    pharmacy: ConciergeTier.PHARMACY_OTC,
+};
 
 export class ProductController {
     private productService = new ProductService();
@@ -30,11 +46,35 @@ export class ProductController {
     };
 
     /**
+     * GET /products/stores - the shops a shopper can order from today.
+     *
+     * The grocery, food and pharmacy screens used to build this list out of
+     * whatever products happened to come back, so a shop with nothing
+     * matching the current filter simply vanished and a shop whose items
+     * had no pictures showed a grey box where its sign should be. Asking
+     * for the shops directly is both correct and one query rather than a
+     * scan over every product.
+     */
+    getStores = async (req: AuthRequest, res: Response) => {
+        try {
+            const zip = (req.query.zip as string) || "";
+            const typeParam = ((req.query.type as string) || "").toLowerCase();
+            const tier = TIER_BY_SCREEN[typeParam] ?? null;
+            if (!zip) return res.status(200).json({ stores: [] });
+            const stores = await conciergeService.storesNearZip(zip, tier);
+            return res.status(200).json({ stores });
+        } catch (error) {
+            log.error("Error listing stores", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /**
      * GET /products - List/filter products (public).
      */
     getProducts = async (req: AuthRequest, res: Response) => {
         try {
-            const { merchantId, category, search, page, limit, country, lat, lng, radius } = req.query;
+            const { merchantId, category, search, page, limit, country, lat, lng, radius, zip } = req.query;
 
             log.info(`[getProducts] incoming request → category="${category || ''}" search="${search || ''}" merchantId="${merchantId || ''}" country="${country || ''}" page=${page || 1} limit=${limit || 20}`);
 
@@ -48,6 +88,7 @@ export class ProductController {
                 lat: lat !== undefined ? Number(lat) : undefined,
                 lng: lng !== undefined ? Number(lng) : undefined,
                 radiusKm: radius !== undefined ? Number(radius) : undefined,
+                zip: zip as string,
             });
 
             log.info(`[getProducts] returning ${result.products.length}/${result.total} products for category="${category || 'ALL'}"`);

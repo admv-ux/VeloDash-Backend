@@ -15,6 +15,7 @@ import {
     chainBySlug,
     normaliseZip,
     isLaunchZip,
+    nearbyZipRule,
 } from "../config/concierge-chains";
 import { MerchantVerificationStatus } from "../models/merchant-profile";
 import { User, UserStatus } from "../models/user";
@@ -415,6 +416,10 @@ export class ConciergeService {
             storePickupAddress: input.address?.trim() || null,
             conciergeTier: chain.tier,
             conciergeChainSlug: chain.slug,
+            // The chain's mark, if an admin has set one. It is also what a
+            // product with no picture of its own falls back to, so a
+            // storefront with a logo never shows a shelf of grey boxes.
+            logoUrl: await this.chainLogo(chain.slug),
             // Left null on purpose: the tier's lead time applies until
             // someone who knows this branch overrides it.
             conciergePrepMinutes: null,
@@ -840,6 +845,138 @@ export class ConciergeService {
                 return !until || until <= new Date();
             })
             .map((p) => ({ name: p.businessName, tier: p.conciergeTier ?? null }));
+    }
+
+    /**
+     * The mark set for a chain, or null.
+     *
+     * Read from platform settings rather than held per store, because a
+     * storefront exists per zip and a chain's sign does not change between
+     * them. A store that needs its own sign overrides it on its own row.
+     */
+    async chainLogo(slug: string | null | undefined): Promise<string | null> {
+        if (!slug) return null;
+        const settings = await this.settingsRepo.find({ take: 1 });
+        const map = settings[0]?.conciergeChainLogos || {};
+        const url = map[slug];
+        return typeof url === "string" && url.trim() ? url.trim() : null;
+    }
+
+    /** Every chain's mark, as the admin sees them. */
+    async chainLogoMap(): Promise<Record<string, string>> {
+        const settings = await this.settingsRepo.find({ take: 1 });
+        return settings[0]?.conciergeChainLogos || {};
+    }
+
+    /**
+     * Set or clear a chain's mark, and carry it to its storefronts.
+     *
+     * Both halves in one call on purpose: a mark saved in settings that
+     * never reaches the shops is a setting that looks applied and is not,
+     * and that is the kind of thing nobody notices for a month.
+     */
+    async setChainLogo(slug: string, url: string | null): Promise<{
+        chainSlug: string;
+        logoUrl: string | null;
+        storesUpdated: number;
+    }> {
+        if (!chainBySlug(slug)) throw new Error(`Unknown concierge chain: ${slug}`);
+
+        const rows = await this.settingsRepo.find({ take: 1 });
+        const settings = rows[0];
+        if (!settings) throw new Error("Platform settings are not set up yet");
+
+        const map = { ...(settings.conciergeChainLogos || {}) };
+        const previous = typeof map[slug] === "string" ? map[slug] : null;
+        if (url) map[slug] = url;
+        else delete map[slug];
+
+        settings.conciergeChainLogos = map;
+        await this.settingsRepo.save(settings);
+
+        const storesUpdated = await this.applyChainLogo(slug, url, previous);
+        return { chainSlug: slug, logoUrl: url, storesUpdated };
+    }
+
+    /** One storefront's own sign, which beats its chain's. */
+    async setStoreLogo(merchantId: string, url: string | null): Promise<MerchantProfile> {
+        const store = await this.merchantProfileRepo.findOne({ where: { userId: merchantId } });
+        if (!store) throw new Error("Store not found");
+        // Cleared means "go back to the chain's", not "show nothing": a
+        // storefront with no sign at all is the thing we are fixing.
+        store.logoUrl = url ?? (await this.chainLogo(store.conciergeChainSlug));
+        await this.merchantProfileRepo.save(store);
+        return store;
+    }
+
+    /**
+     * Put a chain's new mark on every storefront of that chain.
+     *
+     * Resolving the fallback on every read would mean loading settings on
+     * every product query, so the resolved value lives on the row and this
+     * is what keeps it true when an admin changes it. Only rows still
+     * carrying the OLD chain mark are touched: a storefront given its own
+     * sign by hand keeps it.
+     */
+    async applyChainLogo(slug: string, url: string | null, previous: string | null): Promise<number> {
+        const stores = await this.merchantProfileRepo.find({
+            where: { conciergeChainSlug: slug },
+        });
+        let changed = 0;
+        for (const store of stores) {
+            const isDefault = !store.logoUrl || store.logoUrl === previous;
+            if (!isDefault) continue;
+            store.logoUrl = url;
+            await this.merchantProfileRepo.save(store);
+            changed++;
+        }
+        return changed;
+    }
+
+    /**
+     * The storefronts a shopper at `zip` can be shown, with their marks.
+     *
+     * The app used to build this list out of whatever products came back,
+     * which meant a store with nothing matching the current filter simply
+     * vanished, and a store whose products had no pictures showed a grey
+     * box where its sign should be. Asking for the shops directly is both
+     * correct and one query instead of a scan over every product.
+     */
+    async storesNearZip(zip: string, tier?: ConciergeTier | null): Promise<Array<{
+        id: string;
+        name: string;
+        logoUrl: string | null;
+        tier: ConciergeTier | null;
+        zip: string | null;
+        leadMinutes: number;
+    }>> {
+        const rule = nearbyZipRule(zip);
+        if (!rule) return [];
+
+        const qb = this.merchantProfileRepo
+            .createQueryBuilder("p")
+            .where("p.fulfillmentType = :type", { type: FulfillmentType.CONCIERGE_PICKUP })
+            .andWhere("p.conciergeChainSlug IS NOT NULL")
+            .andWhere("(p.storeZipCode IN (:...zips) OR LEFT(p.storeZipCode, 3) = :prefix)", {
+                zips: rule.zips,
+                prefix: rule.prefix,
+            })
+            .orderBy("p.businessName", "ASC");
+
+        if (tier) qb.andWhere("p.conciergeTier = :tier", { tier });
+
+        const now = new Date();
+        return (await qb.getMany())
+            .filter((p) => !p.conciergePausedUntil || new Date(p.conciergePausedUntil) <= now)
+            .map((p) => ({
+                id: p.userId,
+                name: p.businessName,
+                logoUrl: p.logoUrl || null,
+                tier: p.conciergeTier ?? null,
+                zip: p.storeZipCode ?? null,
+                leadMinutes: p.conciergePrepMinutes
+                    ?? (p.conciergeTier ? TIER_LEAD_MINUTES[p.conciergeTier] : 60),
+            }));
     }
 
     /** Jobs where a driver is waiting to be checked in with the store. */

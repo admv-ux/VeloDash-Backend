@@ -3,6 +3,8 @@ import { Product } from "../models/product";
 import { MerchantProfile, FulfillmentType, MerchantVerificationStatus } from "../models/merchant-profile";
 import { createServiceLogger } from "../utils/logger";
 import { restrictedReason } from "../config/restricted-items";
+import { ProductCategory as ProductCategoryEntity } from "../models/product-category";
+import { ConciergeTier } from "../config/concierge-chains";
 
 const log = createServiceLogger("CatalogueImport");
 
@@ -88,6 +90,10 @@ export interface ImportResult {
     restrictedSkipped: number;
     /** Image fields that did not point at an image file, so were not stored. */
     imagesIgnored: number;
+    /** Shelves registered as browsable categories by this run. */
+    categoriesAdded: number;
+    /** Which screen those shelves now appear on. */
+    categoryType: string;
     priceBufferPercent: number;
     /** What came off an aggregator's menu price before the buffer went on. */
     aggregatorDiscountPercent: number;
@@ -263,6 +269,41 @@ function normaliseCategory(raw: string | null | undefined): string | null {
 }
 
 /**
+ * Which screen a shelf belongs on, from the store's tier.
+ *
+ * The app asks for products by TYPE ("grocery", "food", "pharmacy") and the
+ * answer comes from `product_categories.type`. Nothing was ever writing
+ * those rows for an imported shelf, so the grocery screen resolved to no
+ * categories at all and showed an empty page while the same items were
+ * perfectly reachable by typing "Dairy & Eggs" into the category route.
+ */
+export function categoryTypeForTier(tier: ConciergeTier | null | undefined): string {
+    switch (tier) {
+        case ConciergeTier.FAST_FOOD:
+            return "food";
+        case ConciergeTier.PHARMACY_OTC:
+            return "pharmacy";
+        case ConciergeTier.GROCERY_RETAIL:
+            return "grocery";
+        default:
+            // A storefront with no tier is not a concierge shelf, and
+            // guessing "grocery" would put a random import on the grocery
+            // screen. Marketplace is where an untyped listing already lives.
+            return "marketplace";
+    }
+}
+
+/** A URL-safe slug for a shelf name a scrape handed us. */
+export function categorySlug(name: string): string {
+    return name
+        .toLowerCase()
+        .replace(/&/g, " and ")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "")
+        .slice(0, 100);
+}
+
+/**
  * The keys the common grocery and restaurant actors use, in order of trust.
  *
  * Every actor names its fields differently and none of them are going to
@@ -406,6 +447,49 @@ export function normaliseApifyRows(input: unknown): NormaliseResult {
 export class CatalogueImportService {
     private productRepo = AppDataSource.getRepository(Product);
     private merchantProfileRepo = AppDataSource.getRepository(MerchantProfile);
+    private categoryRepo = AppDataSource.getRepository(ProductCategoryEntity);
+
+    /**
+     * Make sure every shelf this import used is a category the app can ask
+     * for, typed so it lands on the right screen.
+     *
+     * Best effort on purpose. A category row is how a shelf becomes
+     * browsable, not how an item becomes buyable, so a clash on the unique
+     * name or slug must not throw away an import that otherwise worked.
+     */
+    async ensureCategories(names: string[], type: string): Promise<number> {
+        let added = 0;
+        for (const name of [...new Set(names.map((n) => n.trim()).filter(Boolean))]) {
+            const slug = categorySlug(name);
+            if (!slug) continue;
+            try {
+                const existing = await this.categoryRepo.findOne({
+                    where: [{ slug }, { name }],
+                });
+                if (existing) {
+                    // An existing row filed under the wrong screen is worse
+                    // than a missing one: the shelf shows up where nobody is
+                    // looking for it. Only ever moved onto a concierge type,
+                    // never off one a human chose.
+                    if (existing.type === "marketplace" && type !== "marketplace") {
+                        existing.type = type;
+                        await this.categoryRepo.save(existing);
+                    }
+                    continue;
+                }
+                await this.categoryRepo.save(
+                    this.categoryRepo.create({ name: name.slice(0, 100), slug, type, isActive: true }),
+                );
+                added++;
+            } catch (e) {
+                log.warn("Could not register an imported category", {
+                    name,
+                    error: (e as Error).message,
+                });
+            }
+        }
+        return added;
+    }
 
     /**
      * Import one store's catalogue.
@@ -502,6 +586,8 @@ export class CatalogueImportService {
             skipped: preRejected,
             restrictedSkipped,
             imagesIgnored: 0,
+            categoriesAdded: 0,
+            categoryType: categoryTypeForTier(profile.conciergeTier),
             priceBufferPercent: buffer,
             aggregatorDiscountPercent: aggregatorDiscount,
             ...(input.dryRun ? { dryRun: true, sample: [] } : {}),
@@ -597,6 +683,15 @@ export class CatalogueImportService {
 
         if (input.dryRun) return result;
 
+        // A shelf nobody has registered is a shelf the grocery, food and
+        // pharmacy screens cannot ask for: those screens list by TYPE, and
+        // the type lives on the category row. Without this the whole import
+        // was invisible on the screen it belongs to.
+        result.categoriesAdded = await this.ensureCategories(
+            products.map((p) => normaliseCategory(p.category) ?? "").filter(Boolean),
+            result.categoryType,
+        );
+
         log.info("Catalogue imported", {
             storeId: input.merchantId,
             created: result.created,
@@ -604,6 +699,8 @@ export class CatalogueImportService {
             skipped: result.skipped.length,
             buffer,
             aggregatorDiscount,
+            categoriesAdded: result.categoriesAdded,
+            categoryType: result.categoryType,
         });
         return result;
     }

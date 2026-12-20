@@ -16,6 +16,8 @@ import { productViewsTotal } from "../utils/metrics";
 import { In, Not } from "typeorm";
 import { Order, OrderStatus } from "../models/order";
 import { merchantAccessService } from "./merchant-access-service";
+import { FulfillmentType } from "../models/merchant-profile";
+import { nearbyZipRule } from "../config/concierge-chains";
 
 const log = createServiceLogger("ProductService");
 
@@ -582,16 +584,29 @@ export class ProductService {
                 where: lower === "product"
                     ? { type: Not("service"), isActive: true }
                     : { type: lower, isActive: true },
-                select: ["slug"],
+                select: ["slug", "name"],
             });
-            const slugs = rows.map((r) => r.slug);
-            log.info(`[resolveCategorySlugs] type="${lower}" resolved to ${slugs.length} slugs: [${slugs.join(", ")}]`);
+            // Both the slug and the display name, because product.category is
+            // free text. An imported shelf arrives as "Dairy & Eggs" while
+            // its category row is slugged "dairy-eggs", and matching only the
+            // slug made every imported grocery item invisible on the grocery
+            // screen while still being reachable by typing the name.
+            const slugs = rows.flatMap((r) => [r.slug, r.name]).filter(Boolean);
+            log.info(`[resolveCategorySlugs] type="${lower}" resolved to ${rows.length} categories`);
             if (slugs.length > 0) {
                 return { slugs, isType: true };
             }
             // If no sub-categories found for this type, fall through to exact match
             log.warn(`[resolveCategorySlugs] type="${lower}" has 0 sub-categories, falling back to exact match`);
         }
+
+        // One category, asked for by slug or by name. Same reason: whichever
+        // the caller used, the products may be filed under the other.
+        const one = await this.productCategoryRepo.findOne({
+            where: [{ slug: lower }, { name: category }],
+            select: ["slug", "name"],
+        });
+        if (one) return { slugs: [one.slug, one.name].filter(Boolean), isType: false };
 
         return { slugs: [category], isType: false };
     }
@@ -613,6 +628,12 @@ export class ProductService {
         lat?: number;
         lng?: number;
         radiusKm?: number;
+        /**
+         * The shopper's postal code. Concierge storefronts have no
+         * coordinates, so distance cannot speak for them: this is the only
+         * thing that keeps a Walmart in Burbank off a shelf in Florida.
+         */
+        zip?: string;
     }): Promise<{ products: Product[]; total: number; page: number; limit: number }> {
         const page = params.page || 1;
         const limit = Math.min(params.limit || 20, 50);
@@ -660,6 +681,34 @@ export class ProductService {
                         sin(radians(:userLat)) * sin(radians("merchantProfile"."latitude"))
                     ))) <= :radiusKm)`,
                 { userLat: params.lat, userLng: params.lng, radiusKm: params.radiusKm }
+            );
+        }
+
+        // Concierge storefronts are shops we buy from in person, and they
+        // carry a zip rather than coordinates, so the radius clause above
+        // waves them all through: a Walmart in Burbank was showing on a shelf
+        // in Florida. Distance cannot answer for them, so the zip does, by
+        // the same rule dispatch uses to decide which driver may see the job.
+        //
+        // Unlike the radius filter this fails CLOSED. A store we cannot prove
+        // is near the shopper is one we cannot get to them today, and the
+        // whole promise of Same Day is that we can.
+        const nearby = nearbyZipRule(params.zip);
+        if (nearby) {
+            qb.andWhere(
+                `(COALESCE("merchantProfile"."fulfillmentType"::text, 'merchant_direct') <> :conciergeType
+                    OR ("merchantProfile"."storeZipCode" IN (:...nearZips)
+                        OR LEFT("merchantProfile"."storeZipCode", 3) = :zipPrefix))`,
+                {
+                    conciergeType: FulfillmentType.CONCIERGE_PICKUP,
+                    nearZips: nearby.zips,
+                    zipPrefix: nearby.prefix,
+                },
+            );
+        } else {
+            qb.andWhere(
+                `COALESCE("merchantProfile"."fulfillmentType"::text, 'merchant_direct') <> :conciergeType`,
+                { conciergeType: FulfillmentType.CONCIERGE_PICKUP },
             );
         }
 

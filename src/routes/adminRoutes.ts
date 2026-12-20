@@ -1778,6 +1778,11 @@ router.post("/concierge/accounts", adminRole, conciergeController.addStoreAccoun
 router.post("/concierge/accounts/:id/use", adminRole, conciergeController.useStoreAccount);
 router.post("/concierge/accounts/:id/active", adminRole, conciergeController.setStoreAccountActive);
 router.post("/concierge/stores", adminRole, conciergeController.provisionStore);
+// A chain's mark, and one storefront's override of it. Both save and apply
+// in one call: a logo saved in settings that never reaches the shops is a
+// setting that looks applied and is not.
+router.put("/concierge/chains/:slug/logo", adminRole, conciergeController.setChainLogo);
+router.put("/concierge/stores/:id/logo", adminRole, conciergeController.setStoreLogo);
 // Holidays, a chain that stopped doing pickup, a zip with no drivers this week.
 router.post("/concierge/stores/:id/pause", adminRole, conciergeController.setPause);
 router.post("/concierge/import", adminRole, conciergeController.importCatalogue);

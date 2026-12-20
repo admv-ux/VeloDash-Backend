@@ -389,14 +389,66 @@ export class ConciergeController {
      */
     /** The chains we can buy from, for the store-creation dropdown. */
     chains = async (_req: AuthRequest, res: Response) => {
+        // The marks ride along with the chains so the admin can see at a
+        // glance which of the 73 still have no sign.
+        const logos = await conciergeService.chainLogoMap();
         return res.json({
             chains: CONCIERGE_CHAINS.map((c) => ({
                 ...c,
                 leadMinutes: TIER_LEAD_MINUTES[c.tier],
+                logoUrl: logos[c.slug] || null,
             })),
             tiers: Object.values(ConciergeTier),
             launchAreas: LAUNCH_AREAS,
         });
+    };
+
+    /**
+     * Set or clear a chain's mark, and push it to that chain's storefronts.
+     *
+     * A storefront that was given its own sign by hand keeps it; only the
+     * ones still showing the chain default move.
+     */
+    setChainLogo = async (req: AuthRequest, res: Response) => {
+        try {
+            const slug = String(req.params.slug || "").trim();
+            if (!slug) return res.status(400).json({ message: "A chain is required" });
+            const raw = req.body?.logoUrl;
+            const url = typeof raw === "string" && raw.trim() ? raw.trim() : null;
+            if (url && !/^https?:\/\//i.test(url)) {
+                return res.status(400).json({ message: "The logo must be an http or https URL" });
+            }
+            const result = await conciergeService.setChainLogo(slug, url);
+            return res.json({
+                ...result,
+                message: url
+                    ? `Logo saved. ${result.storesUpdated} storefront(s) updated.`
+                    : `Logo cleared. ${result.storesUpdated} storefront(s) updated.`,
+            });
+        } catch (error) {
+            log.error("Error setting a concierge chain logo", { error: (error as Error).message });
+            return res.status(400).json({ message: (error as Error).message });
+        }
+    };
+
+    /** One storefront's own sign, which overrides its chain's. */
+    setStoreLogo = async (req: AuthRequest, res: Response) => {
+        try {
+            const raw = req.body?.logoUrl;
+            const url = typeof raw === "string" && raw.trim() ? raw.trim() : null;
+            if (url && !/^https?:\/\//i.test(url)) {
+                return res.status(400).json({ message: "The logo must be an http or https URL" });
+            }
+            const store = await conciergeService.setStoreLogo(String(req.params.id), url);
+            return res.json({
+                merchantId: store.userId,
+                logoUrl: store.logoUrl,
+                message: url ? "Storefront logo saved" : "Storefront logo cleared",
+            });
+        } catch (error) {
+            log.error("Error setting a storefront logo", { error: (error as Error).message });
+            return res.status(400).json({ message: (error as Error).message });
+        }
     };
 
     // ── Store logins ────────────────────────────────────────────────

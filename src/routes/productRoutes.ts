@@ -44,6 +44,10 @@ const anyRole = requireRole(["buyer", "driver", "merchant", "admin"]);
  */
 router.get("/categories", productController.getCategories);
 
+// The shops near a shopper, with their marks. Public: the grocery, food and
+// pharmacy screens open on it before anyone signs in.
+router.get("/stores", productController.getStores);
+
 /**
  * @openapi
  * /products:

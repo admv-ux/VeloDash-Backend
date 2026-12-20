@@ -71,6 +71,17 @@ export class MerchantProfile {
     @Column({ type: "text", nullable: true })
     coverImageUrl: string | null;
 
+    /**
+     * The shop's mark, shown on the store card and used as the stand-in on
+     * any product of theirs that has no picture of its own.
+     *
+     * A scraped catalogue usually arrives with no usable images at all, and
+     * a shelf of grey boxes tells a shopper nothing about whose shelf it is.
+     * A chain's mark is the one picture we can always be sure of.
+     */
+    @Column({ type: "text", nullable: true })
+    logoUrl: string | null;
+
     @Column({ type: "varchar", length: 255, nullable: true, unique: true })
     @Index()
     slug: string | null;

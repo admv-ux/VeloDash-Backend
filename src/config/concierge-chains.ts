@@ -321,3 +321,29 @@ export function zipsAreNear(
 
     return x.slice(0, 3) === y.slice(0, 3);
 }
+
+/**
+ * Every zip a shopper standing in `zip` may be shown a concierge store from.
+ *
+ * `zipsAreNear` answers the question one pair at a time, which is the right
+ * shape for dispatch and the wrong shape for a product list: the listing
+ * needs the whole set up front so it can go into one `IN (...)` and the
+ * database can use the index. The two must agree, so this is the same rule
+ * written out: the zip itself, every other zip in its launch area, and
+ * anything sharing its first three digits.
+ *
+ * The prefix part cannot be enumerated (there are a thousand of them and most
+ * do not exist), so it comes back separately for the caller to match with a
+ * LEFT(...) comparison.
+ */
+export function nearbyZipRule(zip: string | null | undefined): {
+    zips: string[];
+    prefix: string;
+} | null {
+    const target = normaliseZip(zip);
+    if (!target) return null;
+    const area = launchAreaForZip(target);
+    const zips = new Set<string>([target]);
+    if (area) for (const z of area.zips) zips.add(z);
+    return { zips: [...zips], prefix: target.slice(0, 3) };
+}

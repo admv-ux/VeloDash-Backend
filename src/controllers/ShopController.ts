@@ -240,7 +240,9 @@ export class ShopController {
     sameDay = async (req: Request, res: Response) => {
         try {
             const zip = normaliseZip(req.query.zip as string);
-            const areas = LAUNCH_AREAS.map((a) => ({ city: a.city, state: a.state, zips: a.zips }));
+            // The areas the desk set, which is what the rule uses too.
+            const serviceAreas = await conciergeService.serviceAreas();
+            const areas = serviceAreas.map((a) => ({ city: a.city, state: a.state, zips: a.zips }));
             // The brands we buy from, by shelf, with their marks. A name and
             // a logo is what a shopper asking "can you get me Costco" wants;
             // which branch somebody has set up is ours to know, so the
@@ -261,7 +263,7 @@ export class ShopController {
                 return res.json({ areas, chains, zip: null, covered: false, area: null, stores: [] });
             }
 
-            const area = launchAreaForZip(zip);
+            const area = launchAreaForZip(zip, serviceAreas);
             const stores = area ? await conciergeService.publicStoresInZip(zip) : [];
             return res.json({
                 zip,

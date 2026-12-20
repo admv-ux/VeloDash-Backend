@@ -1,6 +1,6 @@
 import { Response } from "express";
 import { AuthRequest } from "../middleware/role-middleware";
-import { conciergeService } from "../services/concierge-service";
+import { conciergeService, cleanServiceAreas } from "../services/concierge-service";
 import { catalogueImportService } from "../services/catalogue-import-service";
 import { createServiceLogger } from "../utils/logger";
 import { MAX_DISPATCH_BOOST } from "../services/concierge-service";
@@ -450,6 +450,51 @@ export class ConciergeController {
             });
         } catch (error) {
             log.error("Error registering imported shelves", { error: (error as Error).message });
+            return res.status(400).json({ message: (error as Error).message });
+        }
+    };
+
+    /**
+     * The patches a driver works, which decide which shops a shopper sees.
+     *
+     * Editable because the postal service's three-digit prefix is not a map:
+     * greater Orlando is 327xx and 328xx, so five restaurants on North
+     * Orange Blossom Trail were invisible to a shopper eight miles away in
+     * Apopka until these two halves could be named as one place.
+     */
+    getServiceAreas = async (_req: AuthRequest, res: Response) => {
+        try {
+            const areas = await conciergeService.serviceAreas();
+            return res.json({
+                areas,
+                // So the page can say whether anybody has set these yet, or
+                // whether it is showing the cities we opened with.
+                fromConfig: areas === LAUNCH_AREAS,
+            });
+        } catch (error) {
+            log.error("Error reading service areas", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    setServiceAreas = async (req: AuthRequest, res: Response) => {
+        try {
+            const raw = req.body?.areas;
+            if (!Array.isArray(raw)) {
+                return res.status(400).json({ message: "areas must be a list" });
+            }
+            const cleaned = cleanServiceAreas(raw);
+            // A list that was meant to say something and said nothing is a
+            // typo, not an instruction to fall back to config.
+            if (raw.length > 0 && cleaned.length === 0) {
+                return res.status(400).json({
+                    message: "No area had a city and at least one five-digit zip.",
+                });
+            }
+            const areas = await conciergeService.setServiceAreas(cleaned);
+            return res.json({ areas, fromConfig: areas === LAUNCH_AREAS });
+        } catch (error) {
+            log.error("Error saving service areas", { error: (error as Error).message });
             return res.status(400).json({ message: (error as Error).message });
         }
     };

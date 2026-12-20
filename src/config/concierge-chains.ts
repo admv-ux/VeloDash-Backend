@@ -271,23 +271,37 @@ export const LAUNCH_AREAS: ReadonlyArray<LaunchArea> = [
     { city: "Atlanta", state: "GA", zips: ["30303", "30305", "30308", "30309"] },
 ];
 
-const LAUNCH_ZIPS = new Set(LAUNCH_AREAS.flatMap((a) => a.zips));
-
 /** Zip codes are compared as text: a leading zero is part of the code. */
 export function normaliseZip(zip: string | null | undefined): string | null {
     const digits = String(zip ?? "").trim().split("-")[0];
     return /^\d{5}$/.test(digits) ? digits : null;
 }
 
-export function isLaunchZip(zip: string | null | undefined): boolean {
-    const z = normaliseZip(zip);
-    return z !== null && LAUNCH_ZIPS.has(z);
+/**
+ * Every function here takes the areas as an argument, defaulting to the five
+ * we opened with.
+ *
+ * They used to read the constant directly, which meant the only way to put a
+ * city on the map was a deploy, and that a metro the postal service splits
+ * across two sorting prefixes was split for us too. Greater Orlando is
+ * 327xx and 328xx, so five restaurants on North Orange Blossom Trail were
+ * invisible to a shopper eight miles away in Apopka. The desk can group
+ * them now, and these stay pure so the rule can be tested either way.
+ */
+export function isLaunchZip(
+    zip: string | null | undefined,
+    areas: ReadonlyArray<LaunchArea> = LAUNCH_AREAS,
+): boolean {
+    return launchAreaForZip(zip, areas) !== null;
 }
 
-export function launchAreaForZip(zip: string | null | undefined): LaunchArea | null {
+export function launchAreaForZip(
+    zip: string | null | undefined,
+    areas: ReadonlyArray<LaunchArea> = LAUNCH_AREAS,
+): LaunchArea | null {
     const z = normaliseZip(zip);
     if (!z) return null;
-    return LAUNCH_AREAS.find((a) => a.zips.includes(z)) ?? null;
+    return areas.find((a) => a.zips.includes(z)) ?? null;
 }
 
 /**
@@ -309,16 +323,20 @@ export function launchAreaForZip(zip: string | null | undefined): LaunchArea | n
 export function zipsAreNear(
     a: string | null | undefined,
     b: string | null | undefined,
+    areas: ReadonlyArray<LaunchArea> = LAUNCH_AREAS,
 ): boolean {
     const x = normaliseZip(a);
     const y = normaliseZip(b);
     if (!x || !y) return false;
     if (x === y) return true;
 
-    const areaA = launchAreaForZip(x);
-    const areaB = launchAreaForZip(y);
+    const areaA = launchAreaForZip(x, areas);
+    const areaB = launchAreaForZip(y, areas);
     if (areaA && areaB) return areaA === areaB;
-
+    // An area only ever adds. If one of the two is not in a named area the
+    // prefix still speaks for them, which is what keeps the CVS branches at
+    // 90014 and 90017 reachable from Hollywood without anyone having had to
+    // list every Los Angeles zip by hand.
     return x.slice(0, 3) === y.slice(0, 3);
 }
 
@@ -336,13 +354,16 @@ export function zipsAreNear(
  * do not exist), so it comes back separately for the caller to match with a
  * LEFT(...) comparison.
  */
-export function nearbyZipRule(zip: string | null | undefined): {
+export function nearbyZipRule(
+    zip: string | null | undefined,
+    areas: ReadonlyArray<LaunchArea> = LAUNCH_AREAS,
+): {
     zips: string[];
     prefix: string;
 } | null {
     const target = normaliseZip(zip);
     if (!target) return null;
-    const area = launchAreaForZip(target);
+    const area = launchAreaForZip(target, areas);
     const zips = new Set<string>([target]);
     if (area) for (const z of area.zips) zips.add(z);
     return { zips: [...zips], prefix: target.slice(0, 3) };

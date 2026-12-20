@@ -1788,6 +1788,8 @@ router.post("/concierge/stores/:id/pause", adminRole, conciergeController.setPau
 router.post("/concierge/import", adminRole, conciergeController.importCatalogue);
 // Shelves brought in before imports registered their own. Idempotent.
 router.post("/concierge/register-shelves", adminRole, conciergeController.registerShelves);
+router.get("/concierge/service-areas", adminRole, conciergeController.getServiceAreas);
+router.put("/concierge/service-areas", adminRole, conciergeController.setServiceAreas);
 
 // Standing Apify feeds, so a shelf does not go stale between hand imports.
 // Each one hands back a webhook URL to paste into the actor's integrations

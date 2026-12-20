@@ -1,7 +1,7 @@
 import { Not, In } from "typeorm";
 import { AppDataSource } from "../db/data-source";
 import { Order, OrderStatus, DeliveryType, OrderCancelledBy, OrderPaymentMethod, PickupHandoffType } from "../models/order";
-import { zipsAreNear, normaliseZip } from "../config/concierge-chains";
+import { zipsAreNear, normaliseZip, LaunchArea } from "../config/concierge-chains";
 import { formatWindowRange, conciergeService } from "./concierge-service";
 import { OrderStatusHistory } from "../models/order-status-history";
 import { MerchantProfile } from "../models/merchant-profile";
@@ -53,6 +53,8 @@ export function conciergeJobVisibleTo(
     now: Date = new Date(),
     /** Set once the team has widened the search on a job nobody took. */
     boosted = false,
+    /** The patches the desk set; the five in config when not given. */
+    areas?: ReadonlyArray<LaunchArea>,
 ): boolean {
     const driver = normaliseZip(driverZip);
     const store = normaliseZip(storeZip);
@@ -61,7 +63,7 @@ export function conciergeJobVisibleTo(
     // The store's own zip always sees it, from the moment it is released.
     if (driver === store) return true;
 
-    if (!zipsAreNear(driver, store)) return false;
+    if (!zipsAreNear(driver, store, areas)) return false;
 
     // A boosted job has already waited too long. The head start exists to
     // give the nearest driver first refusal, and by now they have refused.
@@ -183,6 +185,11 @@ export class DeliveryService {
 
         const orders = await qb.getMany();
 
+        // Read once for the whole loop: the patches a driver works are the
+        // desk's setting, not a constant, and reading them per order would
+        // be one settings query per job on the board.
+        const serviceAreas = await conciergeService.serviceAreas();
+
         // Map to AvailableDelivery with merchant info
         const deliveries: AvailableDelivery[] = [];
 
@@ -204,6 +211,7 @@ export class DeliveryService {
                         releasedAt,
                         new Date(),
                         !!order.conciergeDispatchBoostedAt,
+                        serviceAreas,
                     )
                 ) {
                     continue;

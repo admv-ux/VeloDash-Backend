@@ -1,5 +1,6 @@
 import { Request, Response } from "express";
 import { AppDataSource } from "../db/data-source";
+import { Product } from "../models/product";
 import { DriverProfile, DriverVerificationStatus } from "../models/driver-profile";
 import { MerchantProfile, MerchantVerificationStatus } from "../models/merchant-profile";
 import { Ride } from "../models/ride";
@@ -101,6 +102,20 @@ export class AdminController {
             const merchants = await this.merchantRepo.find({
                 relations: ["user", "user.buyerProfile"]
             });
+            // How many items each shop actually has. A storefront created
+            // and never stocked looks identical to a broken one on the app,
+            // so the desk should be able to see which it is at a glance.
+            // One grouped query, not one per shop.
+            const counts = new Map<string, number>();
+            for (const row of await AppDataSource.getRepository(Product)
+                .createQueryBuilder("p")
+                .select("p.merchantId", "merchantId")
+                .addSelect("COUNT(*)", "items")
+                .where("p.deletedAt IS NULL")
+                .groupBy("p.merchantId")
+                .getRawMany<{ merchantId: string; items: string }>()) {
+                counts.set(row.merchantId, Number(row.items) || 0);
+            }
             return res.json(merchants.map(m => ({
                 id: m.userId,
                 business_name: m.businessName,
@@ -123,6 +138,7 @@ export class AdminController {
                 conciergeLeadMinutes: leadMinutesFor(m),
                 conciergePausedUntil: m.conciergePausedUntil,
                 conciergePauseReason: m.conciergePauseReason,
+                itemCount: counts.get(m.userId) ?? 0,
             })));
         } catch (error) {
             log.error("Error fetching merchants:", error);

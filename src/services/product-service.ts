@@ -18,6 +18,7 @@ import { Order, OrderStatus } from "../models/order";
 import { merchantAccessService } from "./merchant-access-service";
 import { FulfillmentType } from "../models/merchant-profile";
 import { nearbyZipRule, screenForTier, tierForScreen } from "../config/concierge-chains";
+import { conciergeService } from "./concierge-service";
 
 const log = createServiceLogger("ProductService");
 
@@ -805,7 +806,9 @@ export class ProductService {
         // that shop's page, having got there from a list that already
         // applied this rule. Hiding its shelf there would leave the store
         // page blank.
-        const nearby = nearbyZipRule(params.zip);
+        // The patches the desk set, so a shopper in Apopka can be shown a
+        // shop in Orlando that the postal prefix would have split off.
+        const nearby = nearbyZipRule(params.zip, await conciergeService.serviceAreas());
         if (params.merchantId) {
             // nothing to add: they asked for this shop by name
         } else if (nearby) {

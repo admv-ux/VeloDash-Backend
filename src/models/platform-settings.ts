@@ -384,6 +384,20 @@ export class PlatformSettings {
     @Column({ type: "jsonb", default: () => "'{}'::jsonb" })
     conciergeChainLogos: Record<string, string>;
 
+    /**
+     * The patches a driver works, as [{ city, state, zips }].
+     *
+     * Two storefronts in one of these count as near each other whatever
+     * their zips, which is the only way greater Orlando works: the postal
+     * service splits it across 327xx and 328xx, so restaurants on North
+     * Orange Blossom Trail were invisible eight miles away in Apopka.
+     *
+     * Empty means "use the five cities in config", so an accidental clear
+     * does not close the map.
+     */
+    @Column({ type: "jsonb", default: () => "'[]'::jsonb" })
+    conciergeServiceAreas: Array<{ city: string; state: string; zips: string[] }>;
+
     @Column({ type: "boolean", default: true })
     isActive: boolean;
 

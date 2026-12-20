@@ -15,6 +15,8 @@ import {
     chainBySlug,
     normaliseZip,
     isLaunchZip,
+    LAUNCH_AREAS,
+    LaunchArea,
     nearbyZipRule,
 } from "../config/concierge-chains";
 import { MerchantVerificationStatus } from "../models/merchant-profile";
@@ -75,6 +77,34 @@ export const DEFAULT_CONCIERGE_EMAIL = "orders@shopvelodash.com";
  * lives on the same global row the shop's pricing policy uses.
  */
 export const CONTACT_SETTINGS_COUNTRY = "DEFAULT";
+
+/**
+ * Clean a list of service areas typed by a person into one the rule can use.
+ *
+ * Zips are text: 07102 is not 7102, so a number that lost its leading zero
+ * on the way through a form is dropped rather than quietly matched against
+ * the wrong city. An area with no usable zip is dropped whole, because an
+ * empty patch would silently swallow every store in the one before it.
+ */
+export function cleanServiceAreas(raw: unknown): LaunchArea[] {
+    if (!Array.isArray(raw)) return [];
+    const out: LaunchArea[] = [];
+    for (const item of raw) {
+        const city = String((item as any)?.city ?? "").trim();
+        const state = String((item as any)?.state ?? "").trim().toUpperCase();
+        const source: unknown[] = Array.isArray((item as any)?.zips) ? (item as any).zips : [];
+        const zips: string[] = [
+            ...new Set(
+                source
+                    .map((z) => normaliseZip(String(z ?? "")))
+                    .filter((z): z is string => z !== null),
+            ),
+        ];
+        if (!city || zips.length === 0) continue;
+        out.push({ city, state, zips });
+    }
+    return out;
+}
 
 /**
  * Merge the chain marks off several settings rows, oldest first so the most
@@ -1014,6 +1044,50 @@ export class ConciergeService {
     }
 
     /**
+     * The service areas in force, as the desk set them.
+     *
+     * Cached briefly because this is read on every product list, and the
+     * answer changes only when somebody presses Save on the admin page. The
+     * TTL is short enough that nobody waits for it and long enough that a
+     * busy shelf does not read settings a hundred times a second. Empty
+     * means the five cities in config: an accidental clear must not close
+     * the map.
+     */
+    private areaCache: { at: number; areas: ReadonlyArray<LaunchArea> } | null = null;
+
+    async serviceAreas(): Promise<ReadonlyArray<LaunchArea>> {
+        const fresh = this.areaCache && Date.now() - this.areaCache.at < 30_000;
+        if (fresh) return this.areaCache!.areas;
+        let areas: ReadonlyArray<LaunchArea> = LAUNCH_AREAS;
+        try {
+            const row = await this.settingsRepo.findOne({
+                where: { country: CONTACT_SETTINGS_COUNTRY },
+            });
+            const stored = cleanServiceAreas(row?.conciergeServiceAreas);
+            if (stored.length > 0) areas = stored;
+        } catch (e) {
+            log.warn("Could not read service areas, using the ones in config", {
+                error: (e as Error).message,
+            });
+        }
+        this.areaCache = { at: Date.now(), areas };
+        return areas;
+    }
+
+    /** Replace the service areas. Clearing them restores the ones in config. */
+    async setServiceAreas(raw: unknown): Promise<ReadonlyArray<LaunchArea>> {
+        const row = await this.settingsRepo.findOne({
+            where: { country: CONTACT_SETTINGS_COUNTRY },
+        });
+        if (!row) throw new Error("Platform settings are not set up yet");
+        row.conciergeServiceAreas = cleanServiceAreas(raw);
+        await this.settingsRepo.save(row);
+        this.areaCache = null;
+        log.info("Service areas updated", { areas: row.conciergeServiceAreas.length });
+        return this.serviceAreas();
+    }
+
+    /**
      * The storefronts a shopper at `zip` can be shown, with their marks.
      *
      * The app used to build this list out of whatever products came back,
@@ -1030,7 +1104,7 @@ export class ConciergeService {
         zip: string | null;
         leadMinutes: number;
     }>> {
-        const rule = nearbyZipRule(zip);
+        const rule = nearbyZipRule(zip, await this.serviceAreas());
         if (!rule) return [];
 
         const qb = this.merchantProfileRepo

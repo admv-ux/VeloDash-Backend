@@ -110,6 +110,9 @@ export class AdminController {
                 category: m.category,
                 status: m.status,
                 logo_url: m.coverImageUrl,
+                // The shop sign, which is not the cover photo: it is what
+                // stands in on a product with no picture of its own.
+                logoUrl: m.logoUrl,
                 created_date: m.user?.createdAt || m.createdAt,
                 fulfillmentType: m.fulfillmentType,
                 storeZipCode: m.storeZipCode,
@@ -144,6 +147,7 @@ export class AdminController {
                 category: merchant.category,
                 status: merchant.status,
                 logo_url: merchant.coverImageUrl,
+                logoUrl: merchant.logoUrl,
                 description: merchant.description,
                 commission_rate: merchant.commissionRate,
                 address: merchant.address,

@@ -118,6 +118,16 @@ describe("listing products near a shopper", () => {
         }
     });
 
+    it("never hides a shop on its own page, zip or no zip", async () => {
+        // The shopper got to that page from a list that already applied the
+        // rule. Applying it again there would leave the store page blank.
+        for (const zip of ["99999", undefined]) {
+            const { svc, wheres } = harness();
+            await svc.getProducts({ merchantId: "store-1", zip });
+            expect(conciergeClause(wheres)).toBeUndefined();
+        }
+    });
+
     it("keeps the distance filter for merchants that do have coordinates", async () => {
         const { svc, wheres } = harness();
         await svc.getProducts({ lat: 28.6, lng: -81.5, radiusKm: 20, zip: "32702" });

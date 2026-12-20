@@ -693,8 +693,15 @@ export class ProductService {
         // Unlike the radius filter this fails CLOSED. A store we cannot prove
         // is near the shopper is one we cannot get to them today, and the
         // whole promise of Same Day is that we can.
+        //
+        // Asking for ONE merchant is different: the shopper is standing on
+        // that shop's page, having got there from a list that already
+        // applied this rule. Hiding its shelf there would leave the store
+        // page blank.
         const nearby = nearbyZipRule(params.zip);
-        if (nearby) {
+        if (params.merchantId) {
+            // nothing to add: they asked for this shop by name
+        } else if (nearby) {
             qb.andWhere(
                 `(COALESCE("merchantProfile"."fulfillmentType"::text, 'merchant_direct') <> :conciergeType
                     OR ("merchantProfile"."storeZipCode" IN (:...nearZips)

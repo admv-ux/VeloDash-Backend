@@ -77,6 +77,25 @@ export const DEFAULT_CONCIERGE_EMAIL = "orders@shopvelodash.com";
 export const CONTACT_SETTINGS_COUNTRY = "DEFAULT";
 
 /**
+ * Merge the chain marks off several settings rows, oldest first so the most
+ * recently touched row wins a chain both of them name.
+ *
+ * Pure, because the rule it encodes is the whole of why a dozen saved logos
+ * could look wiped and is worth a test of its own.
+ */
+export function gatherLogos(
+    rows: Array<{ conciergeChainLogos?: Record<string, string> | null; updatedAt?: Date | null }>,
+): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const row of [...rows].sort((a, b) => Number(a.updatedAt ?? 0) - Number(b.updatedAt ?? 0))) {
+        for (const [slug, url] of Object.entries(row.conciergeChainLogos || {})) {
+            if (typeof url === "string" && url.trim()) out[slug] = url.trim();
+        }
+    }
+    return out;
+}
+
+/**
  * How far ahead the first window may start, when the store has no figure of
  * its own. Our team has to see the order, buy it, and the store has to pack
  * it, so anything sooner is a promise we cannot keep.
@@ -864,8 +883,7 @@ export class ConciergeService {
      */
     async chainLogo(slug: string | null | undefined): Promise<string | null> {
         if (!slug) return null;
-        const settings = await this.settingsRepo.find({ take: 1 });
-        const map = settings[0]?.conciergeChainLogos || {};
+        const map = await this.chainLogoMap();
         const url = map[slug];
         return typeof url === "string" && url.trim() ? url.trim() : null;
     }
@@ -879,12 +897,51 @@ export class ConciergeService {
      */
     async chainLogoMap(): Promise<Record<string, string>> {
         try {
-            const settings = await this.settingsRepo.find({ take: 1 });
-            return settings[0]?.conciergeChainLogos || {};
+            const rows = await this.settingsRepo.find();
+            const global = rows.find((r) => r.country === CONTACT_SETTINGS_COUNTRY);
+            const own = global?.conciergeChainLogos || {};
+            if (Object.keys(own).length > 0) return own;
+            // Nothing on the global row, so show whatever an earlier version
+            // scattered across the per-country rows rather than an empty
+            // page. Read only: the next save gathers them for good.
+            return gatherLogos(rows.filter((r) => r !== global));
         } catch (e) {
             log.warn("Could not read chain logos", { error: (e as Error).message });
             return {};
         }
+    }
+
+    /**
+     * Pull marks saved onto the wrong settings row back onto the global one.
+     *
+     * platform_settings holds a row per country, and the first version of
+     * this read and wrote whichever row the database happened to return
+     * first. Every save landed on a different country and every read showed
+     * a different answer, so after a dozen logos the page looked wiped. The
+     * marks were never lost, only scattered; this gathers them.
+     *
+     * A value already on the global row wins, because that row is the only
+     * one written to now and is therefore the newest. Among the strays the
+     * more recently touched row wins. Each stray is then emptied, so this
+     * costs nothing once it has run.
+     */
+    private async gatherStrayChainLogos(target: PlatformSettings): Promise<number> {
+        const rows = await this.settingsRepo.find();
+        const strays = rows.filter(
+            (r) => r.id !== target.id && Object.keys(r.conciergeChainLogos || {}).length > 0,
+        );
+        if (strays.length === 0) return 0;
+
+        const gathered = gatherLogos(strays);
+        for (const stray of strays) stray.conciergeChainLogos = {};
+        // The global row's own entries are newer than anything being gathered.
+        target.conciergeChainLogos = { ...gathered, ...(target.conciergeChainLogos || {}) };
+        await this.settingsRepo.save(strays);
+        log.warn("Gathered chain logos from settings rows they should never have been on", {
+            rows: strays.length,
+            marks: Object.keys(gathered).length,
+        });
+        return Object.keys(gathered).length;
     }
 
     /**
@@ -901,9 +958,13 @@ export class ConciergeService {
     }> {
         if (!chainBySlug(slug)) throw new Error(`Unknown concierge chain: ${slug}`);
 
-        const rows = await this.settingsRepo.find({ take: 1 });
-        const settings = rows[0];
+        // The global row, by name. Never "whichever row comes back first":
+        // there is one per country and that is what scattered the marks.
+        const settings = await this.settingsRepo.findOne({
+            where: { country: CONTACT_SETTINGS_COUNTRY },
+        });
         if (!settings) throw new Error("Platform settings are not set up yet");
+        await this.gatherStrayChainLogos(settings);
 
         const map = { ...(settings.conciergeChainLogos || {}) };
         const previous = typeof map[slug] === "string" ? map[slug] : null;

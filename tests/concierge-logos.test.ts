@@ -1,4 +1,4 @@
-import { conciergeService } from "../src/services/concierge-service";
+import { ConciergeService, conciergeService, gatherLogos } from "../src/services/concierge-service";
 
 /**
  * A scraped catalogue usually arrives with no usable images: the JSON that
@@ -13,10 +13,18 @@ import { conciergeService } from "../src/services/concierge-service";
 
 const svc = conciergeService as any;
 
-const settingsRepo = (row: any) => ({
-    find: jest.fn().mockResolvedValue(row ? [row] : []),
-    save: jest.fn(async (r: any) => r),
-});
+// One row, and it is the global one: platform_settings holds a row per
+// country and the chain marks live only on DEFAULT.
+const settingsRepo = (row: any) => {
+    if (row && !row.country) row.country = "DEFAULT";
+    return {
+        find: jest.fn().mockResolvedValue(row ? [row] : []),
+        findOne: jest.fn(async ({ where }: any) =>
+            row && row.country === where.country ? row : null,
+        ),
+        save: jest.fn(async (r: any) => r),
+    };
+};
 
 afterEach(() => jest.restoreAllMocks());
 
@@ -206,5 +214,124 @@ describe("storesNearZip", () => {
         await conciergeService.storesNearZip("32702", "fast_food" as any);
         const calls = b.andWhere.mock.calls.map((c: any[]) => c[0]).join(" ");
         expect(calls).toContain("conciergeTier");
+    });
+});
+
+/**
+ * platform_settings holds one row per country. The first version of the
+ * chain-logo code read and wrote "whichever row comes back first", so every
+ * save landed on a different country and every read showed a different
+ * answer. After about a dozen logos the admin page looked wiped: the marks
+ * were never lost, only scattered across KE, ZA and TZ.
+ */
+describe("chain marks belong on one settings row", () => {
+    const row = (country: string, logos: Record<string, string>, minutes: number) => ({
+        id: country,
+        country,
+        conciergeChainLogos: logos,
+        updatedAt: new Date(2026, 11, 20, 14, minutes),
+    });
+
+    function svcWith(rows: any[]) {
+        const svc = Object.create(ConciergeService.prototype) as any;
+        const saved: any[] = [];
+        svc.settingsRepo = {
+            find: async () => rows,
+            findOne: async ({ where }: any) => rows.find((r) => r.country === where.country) || null,
+            save: async (v: any) => {
+                saved.push(v);
+                return v;
+            },
+        };
+        svc.merchantProfileRepo = { find: async () => [], save: async (v: any) => v };
+        return { svc, saved };
+    }
+
+    it("reads the global row, not whichever one the database returns first", async () => {
+        const { svc } = svcWith([
+            row("KE", { walmart: "https://ke/walmart.png" }, 52),
+            row("DEFAULT", { walmart: "https://default/walmart.png" }, 57),
+        ]);
+        expect(await svc.chainLogoMap()).toEqual({ walmart: "https://default/walmart.png" });
+    });
+
+    it("writes to the global row even when another row is returned first", async () => {
+        const { svc, saved } = svcWith([
+            row("KE", {}, 52),
+            row("DEFAULT", {}, 57),
+        ]);
+        await svc.setChainLogo("walmart", "https://example.com/walmart.png");
+        const target = saved.flat().find((r: any) => r.country === "DEFAULT");
+        expect(target.conciergeChainLogos).toEqual({ walmart: "https://example.com/walmart.png" });
+    });
+
+    it("still shows marks stranded on other rows rather than an empty page", async () => {
+        const { svc } = svcWith([
+            row("KE", { walmart: "https://ke/walmart.png", target: "https://ke/target.png" }, 52),
+            row("ZA", { walmart: "https://za/walmart.png" }, 57),
+            row("DEFAULT", {}, 1),
+        ]);
+        expect(await svc.chainLogoMap()).toEqual({
+            // The later row wins the chain both of them name.
+            walmart: "https://za/walmart.png",
+            target: "https://ke/target.png",
+        });
+    });
+
+    it("gathers the stranded marks onto the global row on the next save", async () => {
+        const rows = [
+            row("KE", { target: "https://ke/target.png" }, 52),
+            row("ZA", { costco: "https://za/costco.png" }, 57),
+            row("DEFAULT", {}, 1),
+        ];
+        const { svc } = svcWith(rows);
+        await svc.setChainLogo("walmart", "https://example.com/walmart.png");
+        const global = rows.find((r) => r.country === "DEFAULT")!;
+        expect(global.conciergeChainLogos).toEqual({
+            target: "https://ke/target.png",
+            costco: "https://za/costco.png",
+            walmart: "https://example.com/walmart.png",
+        });
+        // And the rows they should never have been on are left empty, so the
+        // gather costs nothing the second time.
+        expect(rows.find((r) => r.country === "KE")!.conciergeChainLogos).toEqual({});
+        expect(rows.find((r) => r.country === "ZA")!.conciergeChainLogos).toEqual({});
+    });
+
+    it("never lets a stray overwrite what the global row already says", async () => {
+        const rows = [
+            row("KE", { walmart: "https://ke/walmart.png" }, 59),
+            row("DEFAULT", { walmart: "https://default/walmart.png" }, 1),
+        ];
+        const { svc } = svcWith(rows);
+        await svc.setChainLogo("target", "https://example.com/target.png");
+        expect(rows.find((r) => r.country === "DEFAULT")!.conciergeChainLogos.walmart).toBe(
+            "https://default/walmart.png",
+        );
+    });
+});
+
+describe("gatherLogos", () => {
+    it("takes the most recently touched row's answer", () => {
+        expect(
+            gatherLogos([
+                { conciergeChainLogos: { a: "new" }, updatedAt: new Date(2) },
+                { conciergeChainLogos: { a: "old", b: "b" }, updatedAt: new Date(1) },
+            ]),
+        ).toEqual({ a: "new", b: "b" });
+    });
+
+    it("skips blanks and rows with nothing on them", () => {
+        expect(
+            gatherLogos([
+                { conciergeChainLogos: { a: "  " }, updatedAt: new Date(1) },
+                { conciergeChainLogos: null, updatedAt: new Date(2) },
+                {},
+            ]),
+        ).toEqual({});
+    });
+
+    it("trims what it keeps", () => {
+        expect(gatherLogos([{ conciergeChainLogos: { a: " x " } }])).toEqual({ a: "x" });
     });
 });

@@ -31,14 +31,20 @@ function harness(
         skip: () => qb,
         take: () => qb,
         getManyAndCount: async () => [[], 0],
-        getRawMany: async () => shelves,
     };
-    svc.productRepo = { createQueryBuilder: () => qb };
+    const queries: Array<{ sql: string; params: any[] }> = [];
+    svc.productRepo = {
+        createQueryBuilder: () => qb,
+        query: async (sql: string, params: any[]) => {
+            queries.push({ sql, params });
+            return shelves;
+        },
+    };
     svc.productCategoryRepo = {
         find: async () => rows ?? slugs.map((slug) => ({ slug })),
         findOne: async () => one,
     };
-    return { svc, wheres };
+    return { svc, wheres, queries };
 }
 
 const categoryClause = (wheres: Array<{ sql: string; params: any }>) =>
@@ -168,15 +174,7 @@ describe("the category list the screens draw their chips from", () => {
         shelves: Array<{ category: string; tier: string }>,
     ) {
         const svc = Object.create(ProductService.prototype) as any;
-        const qb: any = {
-            select: () => qb,
-            addSelect: () => qb,
-            innerJoin: () => qb,
-            where: () => qb,
-            andWhere: () => qb,
-            getRawMany: async () => shelves,
-        };
-        svc.productRepo = { createQueryBuilder: () => qb };
+        svc.productRepo = { query: async () => shelves };
         svc.productCategoryRepo = { find: async ({ where }: any) => (where.isActive ? active : []) };
         return svc;
     }
@@ -232,5 +230,55 @@ describe("the category list the screens draw their chips from", () => {
         );
         const got = await svc.getAvailableCategories();
         expect(got).toHaveLength(1);
+    });
+});
+
+/**
+ * The shelf query is written out rather than built: the query builder put
+ * DISTINCT where Postgres would not take it and every products call returned
+ * a 500 until it was replaced. These pin the shape of what replaced it.
+ */
+describe("the shelf query itself", () => {
+    it("asks for one tier with exactly the parameters its placeholders use", async () => {
+        const { svc, queries } = harness([], [], null, [
+            { category: "Dairy & Eggs", tier: "grocery_retail" },
+        ]);
+        await svc.getProducts({ category: "grocery" });
+        expect(queries).toHaveLength(1);
+        const { sql, params } = queries[0];
+        expect(sql).toContain("$2");
+        expect(params).toEqual(["concierge_pickup", "grocery_retail"]);
+    });
+
+    it("leaves the tier clause out, and its parameter with it, for the chip list", async () => {
+        const svc = Object.create(ProductService.prototype) as any;
+        const seen: Array<{ sql: string; params: any[] }> = [];
+        svc.productRepo = {
+            query: async (sql: string, params: any[]) => {
+                seen.push({ sql, params });
+                return [];
+            },
+        };
+        svc.productCategoryRepo = {
+            find: async ({ where }: any) => (where.isActive ? [{ id: "x", slug: "x", name: "X", type: "marketplace", isActive: true }] : []),
+        };
+        await svc.getAvailableCategories();
+        expect(seen).toHaveLength(1);
+        expect(seen[0].sql).not.toContain("$2");
+        expect(seen[0].params).toEqual(["concierge_pickup"]);
+    });
+
+    it("never puts DISTINCT anywhere but the front of the select", async () => {
+        const { svc, queries } = harness([], [], null, []);
+        await svc.getProducts({ category: "grocery" });
+        const sql = queries[0].sql.replace(/\s+/g, " ").trim();
+        expect(sql.startsWith("SELECT DISTINCT ")).toBe(true);
+        expect(sql.slice("SELECT DISTINCT ".length)).not.toMatch(/DISTINCT/);
+    });
+
+    it("asks nothing at all for a type that is not a concierge screen", async () => {
+        const { svc, queries } = harness(["marketplace"]);
+        await svc.getProducts({ category: "marketplace" });
+        expect(queries).toHaveLength(0);
     });
 });

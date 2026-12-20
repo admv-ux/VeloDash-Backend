@@ -630,25 +630,34 @@ export class ProductService {
         return rows.map((r) => r.category);
     }
 
-    /** One pass over the concierge shelves, optionally narrowed to a tier. */
+    /**
+     * One pass over the concierge shelves, optionally narrowed to a tier.
+     *
+     * Written out rather than built, because the builder produced invalid SQL
+     * for a DISTINCT over two columns and this query is checked against the
+     * database as it reads here.
+     */
     private async conciergeShelfRows(
         tier: string | null,
     ): Promise<Array<{ category: string; screen: string }>> {
-        const qb = this.productRepo
-            .createQueryBuilder("product")
-            .select("DISTINCT TRIM(product.category)", "category")
-            .addSelect("mp.conciergeTier", "tier")
-            .innerJoin(MerchantProfile, "mp", 'mp."userId" = product."merchantId"')
-            .where("product.deletedAt IS NULL")
-            .andWhere("mp.fulfillmentType = :concierge", {
-                concierge: FulfillmentType.CONCIERGE_PICKUP,
-            })
-            .andWhere("mp.conciergeTier IS NOT NULL")
-            .andWhere("COALESCE(TRIM(product.category), '') <> ''");
-        if (tier) qb.andWhere("mp.conciergeTier = :tier", { tier });
-        const rows = await qb.getRawMany<{ category: string; tier: string }>();
+        const params: string[] = [FulfillmentType.CONCIERGE_PICKUP];
+        if (tier) params.push(tier);
+        const rows: Array<{ category: string; tier: string }> = await this.productRepo.query(
+            `SELECT DISTINCT TRIM(p.category) AS category, mp."conciergeTier"::text AS tier
+               FROM products p
+               JOIN merchant_profiles mp ON mp."userId" = p."merchantId"
+              WHERE p."deletedAt" IS NULL
+                AND mp."fulfillmentType"::text = $1
+                AND mp."conciergeTier" IS NOT NULL
+                AND COALESCE(TRIM(p.category), '') <> ''
+                ${tier ? 'AND mp."conciergeTier"::text = $2' : ""}`,
+            params,
+        );
         return rows
-            .map((r) => ({ category: (r.category || "").trim(), screen: screenForTier(r.tier as never) || "" }))
+            .map((r) => ({
+                category: (r.category || "").trim(),
+                screen: screenForTier(r.tier as never) || "",
+            }))
             .filter((r) => r.category && r.screen);
     }
 

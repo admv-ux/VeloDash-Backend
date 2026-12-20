@@ -830,6 +830,10 @@ export class ConciergeService {
         });
         return profiles
             .filter((p) => {
+                // A row flagged concierge by hand, with no chain behind it,
+                // is a half-finished setup rather than a shop we can send
+                // anyone to. Production has one.
+                if (!p.conciergeChainSlug) return false;
                 // A branch paused for a holiday is not one to put on a page
                 // promising two hours.
                 const until = p.conciergePausedUntil ? new Date(p.conciergePausedUntil) : null;

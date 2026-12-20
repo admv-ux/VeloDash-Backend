@@ -116,3 +116,60 @@ describe("GET /shop/same-day", () => {
         expect(JSON.stringify(r.body)).not.toMatch(/apify|aggregator|membership|static/i);
     });
 });
+
+/**
+ * Which storefronts the public page is allowed to name.
+ *
+ * Production has a merchant that was flagged `concierge_pickup` by hand and
+ * never given a chain, a tier or a lead time. It is not a shop anybody can
+ * be sent to, so it must not count towards covering a zip.
+ */
+describe("conciergeService.publicStoresInZip", () => {
+    const future = new Date(Date.now() + 86_400_000);
+    const past = new Date(Date.now() - 86_400_000);
+
+    const run = async (rows: any[]) => {
+        const repo = { find: jest.fn().mockResolvedValue(rows) };
+        (conciergeService as any).merchantProfileRepo = repo;
+        return conciergeService.publicStoresInZip("90015");
+    };
+
+    it("names a provisioned storefront", async () => {
+        const out = await run([
+            { businessName: "Walmart - 90015", conciergeChainSlug: "walmart", conciergeTier: "grocery_retail" },
+        ]);
+        expect(out).toEqual([{ name: "Walmart - 90015", tier: "grocery_retail" }]);
+    });
+
+    it("skips a row flagged concierge with no chain behind it", async () => {
+        const out = await run([
+            { businessName: "Logistics Inc", conciergeChainSlug: null, conciergeTier: null },
+        ]);
+        expect(out).toEqual([]);
+    });
+
+    it("skips a branch paused into the future, and keeps one whose pause has run out", async () => {
+        const out = await run([
+            {
+                businessName: "Closed one",
+                conciergeChainSlug: "kroger",
+                conciergeTier: "grocery_retail",
+                conciergePausedUntil: future,
+            },
+            {
+                businessName: "Open again",
+                conciergeChainSlug: "kroger",
+                conciergeTier: "grocery_retail",
+                conciergePausedUntil: past,
+            },
+        ]);
+        expect(out.map((s) => s.name)).toEqual(["Open again"]);
+    });
+
+    it("refuses a zip that is not five digits without touching the database", async () => {
+        const repo = { find: jest.fn() };
+        (conciergeService as any).merchantProfileRepo = repo;
+        expect(await conciergeService.publicStoresInZip("abc")).toEqual([]);
+        expect(repo.find).not.toHaveBeenCalled();
+    });
+});

@@ -241,13 +241,20 @@ export class ShopController {
         try {
             const zip = normaliseZip(req.query.zip as string);
             const areas = LAUNCH_AREAS.map((a) => ({ city: a.city, state: a.state, zips: a.zips }));
-            // The brands we buy from, by shelf. Names only: a shopper asking
-            // "can you get me Costco" is asking about the brand, not about
-            // which branch somebody has set up.
+            // The brands we buy from, by shelf, with their marks. A name and
+            // a logo is what a shopper asking "can you get me Costco" wants;
+            // which branch somebody has set up is ours to know, so the
+            // branch list is still nowhere near this payload.
+            const logos = await conciergeService.chainLogoMap();
+            const forTier = (tier: ConciergeTier) =>
+                CONCIERGE_CHAINS.filter((c) => c.tier === tier).map((c) => ({
+                    name: c.name,
+                    logoUrl: logos[c.slug] || null,
+                }));
             const chains = {
-                grocery: CONCIERGE_CHAINS.filter((c) => c.tier === ConciergeTier.GROCERY_RETAIL).map((c) => c.name),
-                fastFood: CONCIERGE_CHAINS.filter((c) => c.tier === ConciergeTier.FAST_FOOD).map((c) => c.name),
-                pharmacy: CONCIERGE_CHAINS.filter((c) => c.tier === ConciergeTier.PHARMACY_OTC).map((c) => c.name),
+                grocery: forTier(ConciergeTier.GROCERY_RETAIL),
+                fastFood: forTier(ConciergeTier.FAST_FOOD),
+                pharmacy: forTier(ConciergeTier.PHARMACY_OTC),
             };
 
             if (!zip) {

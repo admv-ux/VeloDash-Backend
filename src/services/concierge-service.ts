@@ -823,7 +823,11 @@ export class ConciergeService {
      * and shelf only. Nothing here says where a catalogue came from, what a
      * membership costs us or how an order is placed.
      */
-    async publicStoresInZip(zip: string): Promise<Array<{ name: string; tier: string | null }>> {
+    async publicStoresInZip(zip: string): Promise<Array<{
+        name: string;
+        tier: string | null;
+        logoUrl: string | null;
+    }>> {
         const normalised = normaliseZip(zip);
         if (!normalised) return [];
         const profiles = await this.merchantProfileRepo.find({
@@ -844,7 +848,11 @@ export class ConciergeService {
                 const until = p.conciergePausedUntil ? new Date(p.conciergePausedUntil) : null;
                 return !until || until <= new Date();
             })
-            .map((p) => ({ name: p.businessName, tier: p.conciergeTier ?? null }));
+            .map((p) => ({
+                name: p.businessName,
+                tier: p.conciergeTier ?? null,
+                logoUrl: p.logoUrl || null,
+            }));
     }
 
     /**
@@ -862,10 +870,21 @@ export class ConciergeService {
         return typeof url === "string" && url.trim() ? url.trim() : null;
     }
 
-    /** Every chain's mark, as the admin sees them. */
+    /**
+     * Every chain's mark, as the admin sees them.
+     *
+     * Never throws. This is decoration on a page whose job is to say
+     * whether we deliver to a zip, and a settings read that fails must not
+     * turn that answer into a 500.
+     */
     async chainLogoMap(): Promise<Record<string, string>> {
-        const settings = await this.settingsRepo.find({ take: 1 });
-        return settings[0]?.conciergeChainLogos || {};
+        try {
+            const settings = await this.settingsRepo.find({ take: 1 });
+            return settings[0]?.conciergeChainLogos || {};
+        } catch (e) {
+            log.warn("Could not read chain logos", { error: (e as Error).message });
+            return {};
+        }
     }
 
     /**

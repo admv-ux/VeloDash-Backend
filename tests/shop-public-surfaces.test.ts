@@ -66,7 +66,7 @@ describe("GET /shop/same-day", () => {
 
     it("covers a launch zip that has a shop set up", async () => {
         jest.spyOn(conciergeService, "publicStoresInZip").mockResolvedValue([
-            { name: "Walmart 90015", tier: "grocery_retail" },
+            { name: "Walmart 90015", tier: "grocery_retail", logoUrl: "https://x/w.png" },
         ]);
         const r = res();
         await controller.sameDay({ query: { zip: "90015" } } as any, r);
@@ -105,15 +105,27 @@ describe("GET /shop/same-day", () => {
         expect(r2.body.zip).toBeNull();
     });
 
-    it("names the brands by shelf and nothing else about them", async () => {
+    it("names the brands by shelf, with a mark and nothing else", async () => {
         const r = res();
         await controller.sameDay({ query: {} } as any, r);
         const all = [...r.body.chains.grocery, ...r.body.chains.fastFood, ...r.body.chains.pharmacy];
         expect(all).toHaveLength(CONCIERGE_CHAINS.length);
-        // Strings, so there is no room for a source, a membership flag or a
-        // slug to ride along.
-        expect(all.every((n: unknown) => typeof n === "string")).toBe(true);
+        // A name and a logo, and strictly those two keys: no source, no
+        // membership flag, no slug riding along in a field nobody looked at.
+        for (const entry of all) {
+            expect(Object.keys(entry).sort()).toEqual(["logoUrl", "name"]);
+            expect(typeof entry.name).toBe("string");
+        }
         expect(JSON.stringify(r.body)).not.toMatch(/apify|aggregator|membership|static/i);
+    });
+
+    it("says nothing about where a chain's catalogue comes from", async () => {
+        // The chain config carries pickupSupport, source and a slug. None
+        // of them is the shopper's business, and a spread would have taken
+        // all three along without anyone noticing.
+        const r = res();
+        await controller.sameDay({ query: {} } as any, r);
+        expect(JSON.stringify(r.body)).not.toMatch(/pickupSupport|leadMinutes|slug/i);
     });
 });
 
@@ -138,7 +150,7 @@ describe("conciergeService.publicStoresInZip", () => {
         const out = await run([
             { businessName: "Walmart - 90015", conciergeChainSlug: "walmart", conciergeTier: "grocery_retail" },
         ]);
-        expect(out).toEqual([{ name: "Walmart - 90015", tier: "grocery_retail" }]);
+        expect(out).toEqual([{ name: "Walmart - 90015", tier: "grocery_retail", logoUrl: null }]);
     });
 
     it("skips a row flagged concierge with no chain behind it", async () => {

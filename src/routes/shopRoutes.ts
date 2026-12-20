@@ -185,6 +185,28 @@ router.get("/welcome-offer", shop.welcomeOffer);
 
 /**
  * @openapi
+ * /shop/sell-access:
+ *   get:
+ *     tags: [Shop]
+ *     summary: Whether a merchant in that country lists their own goods or applies
+ *     responses:
+ *       200: { description: country and sellingEnabled }
+ */
+router.get("/sell-access", shop.sellAccess);
+
+/**
+ * @openapi
+ * /shop/same-day:
+ *   get:
+ *     tags: [Shop]
+ *     summary: Where Same Day covers, and which shops are set up in a zip
+ *     responses:
+ *       200: { description: Coverage areas, the brands we buy from, and the shops in that zip }
+ */
+router.get("/same-day", shop.sameDay);
+
+/**
+ * @openapi
  * /shop/subscribe:
  *   post:
  *     tags: [Shop]

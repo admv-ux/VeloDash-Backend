@@ -169,7 +169,7 @@ describe("SitemapService.entries", () => {
         const { svc } = makeService([], []);
         const entries = await svc.entries("https://shopvelodash.com");
         expect(entries).toHaveLength(STATIC_PATHS.length);
-        for (const p of ["/", "/browse", "/shipping", "/sell"]) {
+        for (const p of ["/", "/browse", "/same-day", "/shipping", "/sell"]) {
             expect(entries.some((e) => e.loc === `https://shopvelodash.com${p}`)).toBe(true);
         }
     });

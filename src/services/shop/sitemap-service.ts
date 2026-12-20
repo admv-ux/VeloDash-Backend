@@ -102,6 +102,9 @@ export function buildSitemapXml(entries: SitemapEntry[]): string {
 export const STATIC_PATHS: SitemapEntry[] = [
     { loc: "/", changefreq: "daily", priority: "1.0" },
     { loc: "/browse", changefreq: "daily", priority: "0.9" },
+    // The other marketplace. Weekly because the covered areas move as
+    // drivers join, and the page names them.
+    { loc: "/same-day", changefreq: "weekly", priority: "0.8" },
     { loc: "/shipping", changefreq: "monthly", priority: "0.5" },
     { loc: "/sell", changefreq: "monthly", priority: "0.5" },
 ];

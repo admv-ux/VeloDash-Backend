@@ -809,6 +809,35 @@ export class ConciergeService {
         return saved;
     }
 
+    /**
+     * The shops we can actually buy from in a zip, for a public page.
+     *
+     * Deliberately the storefronts that exist rather than the list of chains
+     * we hold accounts with: a Walmart in the chain list is not a Walmart we
+     * can collect from in 90015 unless somebody has set that branch up. Names
+     * and shelf only. Nothing here says where a catalogue came from, what a
+     * membership costs us or how an order is placed.
+     */
+    async publicStoresInZip(zip: string): Promise<Array<{ name: string; tier: string | null }>> {
+        const normalised = normaliseZip(zip);
+        if (!normalised) return [];
+        const profiles = await this.merchantProfileRepo.find({
+            where: {
+                fulfillmentType: FulfillmentType.CONCIERGE_PICKUP,
+                storeZipCode: normalised,
+            },
+            order: { businessName: "ASC" },
+        });
+        return profiles
+            .filter((p) => {
+                // A branch paused for a holiday is not one to put on a page
+                // promising two hours.
+                const until = p.conciergePausedUntil ? new Date(p.conciergePausedUntil) : null;
+                return !until || until <= new Date();
+            })
+            .map((p) => ({ name: p.businessName, tier: p.conciergeTier ?? null }));
+    }
+
     /** Jobs where a driver is waiting to be checked in with the store. */
     async awaitingCheckIn(): Promise<Order[]> {
         return this.orderRepo.find({

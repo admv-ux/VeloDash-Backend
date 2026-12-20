@@ -3,6 +3,15 @@ import { ShopCatalogService } from "../services/shop/shop-catalog-service";
 import { MerchantApplicationService, MerchantApplicationError } from "../services/shop/merchant-application-service";
 import { ShopCheckoutService, CheckoutError } from "../services/shop/shop-checkout-service";
 import { emailCaptureService, CaptureError } from "../services/shop/email-capture-service";
+import { merchantAccessService } from "../services/merchant-access-service";
+import { conciergeService } from "../services/concierge-service";
+import {
+    LAUNCH_AREAS,
+    launchAreaForZip,
+    normaliseZip,
+    CONCIERGE_CHAINS,
+    ConciergeTier,
+} from "../config/concierge-chains";
 import logger from "../utils/logger";
 
 const log = logger.child({ controller: "Shop" });
@@ -192,6 +201,74 @@ export class ShopController {
         } catch (e) {
             log.error("unsubscribe failed", { error: (e as Error).message });
             res.status(500).json({ message: "Could not update that address" });
+        }
+    };
+
+    /**
+     * GET /shop/sell-access?country=US
+     *
+     * Whether somebody in that country lists their own goods or applies. The
+     * website asks so its Sell page can say the true thing rather than
+     * inviting listings we would refuse at the end.
+     */
+    sellAccess = async (req: Request, res: Response) => {
+        const country = String(req.query.country ?? "").trim().toUpperCase();
+        try {
+            res.json({
+                country: country || null,
+                // No country given reads as closed on the page, which shows the
+                // application. That is the safe way round: the form works
+                // everywhere, a listing invitation does not.
+                sellingEnabled: country ? await merchantAccessService.canSellFrom(country) : false,
+            });
+        } catch (e) {
+            log.error("sellAccess failed", { error: (e as Error).message });
+            res.json({ country: country || null, sellingEnabled: false });
+        }
+    };
+
+    /**
+     * GET /shop/same-day?zip=90015
+     *
+     * What Same Day covers. With a zip it answers for that zip and names the
+     * shops actually set up there; without one it lists the areas.
+     *
+     * Public, so it says nothing about where a catalogue comes from, what a
+     * club membership costs us or how an order is placed. Chain names are
+     * already what a customer sees when they order, and nothing else here is.
+     */
+    sameDay = async (req: Request, res: Response) => {
+        try {
+            const zip = normaliseZip(req.query.zip as string);
+            const areas = LAUNCH_AREAS.map((a) => ({ city: a.city, state: a.state, zips: a.zips }));
+            // The brands we buy from, by shelf. Names only: a shopper asking
+            // "can you get me Costco" is asking about the brand, not about
+            // which branch somebody has set up.
+            const chains = {
+                grocery: CONCIERGE_CHAINS.filter((c) => c.tier === ConciergeTier.GROCERY_RETAIL).map((c) => c.name),
+                fastFood: CONCIERGE_CHAINS.filter((c) => c.tier === ConciergeTier.FAST_FOOD).map((c) => c.name),
+                pharmacy: CONCIERGE_CHAINS.filter((c) => c.tier === ConciergeTier.PHARMACY_OTC).map((c) => c.name),
+            };
+
+            if (!zip) {
+                return res.json({ areas, chains, zip: null, covered: false, area: null, stores: [] });
+            }
+
+            const area = launchAreaForZip(zip);
+            const stores = area ? await conciergeService.publicStoresInZip(zip) : [];
+            return res.json({
+                zip,
+                // Covered means a driver works there AND a shop is set up. One
+                // without the other is a promise we cannot keep.
+                covered: Boolean(area) && stores.length > 0,
+                area: area ? { city: area.city, state: area.state } : null,
+                stores,
+                areas,
+                chains,
+            });
+        } catch (e) {
+            log.error("sameDay failed", { error: (e as Error).message });
+            res.status(500).json({ message: "Could not load same day coverage" });
         }
     };
 

@@ -1,0 +1,118 @@
+import { ShopController } from "../src/controllers/ShopController";
+import { merchantAccessService } from "../src/services/merchant-access-service";
+import { conciergeService } from "../src/services/concierge-service";
+import { LAUNCH_AREAS, CONCIERGE_CHAINS } from "../src/config/concierge-chains";
+
+/**
+ * The two public endpoints the website reads.
+ *
+ * Both are open to anyone, so the thing that matters is what they do NOT say:
+ * nothing about where a catalogue comes from, what a club membership costs us
+ * or how an order is placed. And neither may promise coverage we cannot keep.
+ */
+
+const res = () => {
+    const out: any = { body: null, code: 200 };
+    out.json = jest.fn((b: any) => { out.body = b; return out; });
+    out.status = jest.fn((c: number) => { out.code = c; return out; });
+    return out;
+};
+
+const controller = new ShopController();
+
+beforeEach(() => jest.restoreAllMocks());
+
+describe("GET /shop/sell-access", () => {
+    it("says selling is open where it is", async () => {
+        jest.spyOn(merchantAccessService, "canSellFrom").mockResolvedValue(true);
+        const r = res();
+        await controller.sellAccess({ query: { country: "gh" } } as any, r);
+        expect(r.body).toEqual({ country: "GH", sellingEnabled: true });
+    });
+
+    it("says it is closed where we stock the shelf ourselves", async () => {
+        jest.spyOn(merchantAccessService, "canSellFrom").mockResolvedValue(false);
+        const r = res();
+        await controller.sellAccess({ query: { country: "US" } } as any, r);
+        expect(r.body.sellingEnabled).toBe(false);
+    });
+
+    it("reads a missing country as closed, which shows the application", async () => {
+        const spy = jest.spyOn(merchantAccessService, "canSellFrom");
+        const r = res();
+        await controller.sellAccess({ query: {} } as any, r);
+        expect(r.body).toEqual({ country: null, sellingEnabled: false });
+        expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("answers rather than erroring when the lookup fails", async () => {
+        // It sits on a page somebody is trying to apply from. A 500 there
+        // would hide the form.
+        jest.spyOn(merchantAccessService, "canSellFrom").mockRejectedValue(new Error("db down"));
+        const r = res();
+        await controller.sellAccess({ query: { country: "US" } } as any, r);
+        expect(r.body).toEqual({ country: "US", sellingEnabled: false });
+    });
+});
+
+describe("GET /shop/same-day", () => {
+    it("lists the areas when no zip is given", async () => {
+        const r = res();
+        await controller.sameDay({ query: {} } as any, r);
+        expect(r.body.areas).toHaveLength(LAUNCH_AREAS.length);
+        expect(r.body.covered).toBe(false);
+        expect(r.body.zip).toBeNull();
+    });
+
+    it("covers a launch zip that has a shop set up", async () => {
+        jest.spyOn(conciergeService, "publicStoresInZip").mockResolvedValue([
+            { name: "Walmart 90015", tier: "grocery_retail" },
+        ]);
+        const r = res();
+        await controller.sameDay({ query: { zip: "90015" } } as any, r);
+        expect(r.body.covered).toBe(true);
+        expect(r.body.area).toEqual({ city: "Los Angeles", state: "CA" });
+        expect(r.body.stores).toHaveLength(1);
+    });
+
+    it("does not call a launch zip covered when no shop is set up there yet", async () => {
+        // A driver working the area is half of it. Without a shelf we can
+        // collect from, two hours is a promise with nothing behind it.
+        jest.spyOn(conciergeService, "publicStoresInZip").mockResolvedValue([]);
+        const r = res();
+        await controller.sameDay({ query: { zip: "90015" } } as any, r);
+        expect(r.body.covered).toBe(false);
+        expect(r.body.area).toEqual({ city: "Los Angeles", state: "CA" });
+    });
+
+    it("does not look up shops outside a launch area at all", async () => {
+        const spy = jest.spyOn(conciergeService, "publicStoresInZip");
+        const r = res();
+        await controller.sameDay({ query: { zip: "10001" } } as any, r);
+        expect(r.body.covered).toBe(false);
+        expect(r.body.area).toBeNull();
+        expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("treats a zip+4 as its five digits and junk as no zip", async () => {
+        jest.spyOn(conciergeService, "publicStoresInZip").mockResolvedValue([]);
+        const r = res();
+        await controller.sameDay({ query: { zip: "90015-1234" } } as any, r);
+        expect(r.body.zip).toBe("90015");
+
+        const r2 = res();
+        await controller.sameDay({ query: { zip: "abc" } } as any, r2);
+        expect(r2.body.zip).toBeNull();
+    });
+
+    it("names the brands by shelf and nothing else about them", async () => {
+        const r = res();
+        await controller.sameDay({ query: {} } as any, r);
+        const all = [...r.body.chains.grocery, ...r.body.chains.fastFood, ...r.body.chains.pharmacy];
+        expect(all).toHaveLength(CONCIERGE_CHAINS.length);
+        // Strings, so there is no room for a source, a membership flag or a
+        // slug to ride along.
+        expect(all.every((n: unknown) => typeof n === "string")).toBe(true);
+        expect(JSON.stringify(r.body)).not.toMatch(/apify|aggregator|membership|static/i);
+    });
+});

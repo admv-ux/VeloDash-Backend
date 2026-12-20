@@ -242,6 +242,11 @@ const STATIC_PAGES: Record<string, { title: string; description: string }> = {
         description:
             "What delivery costs, where we ship, who pays the duty and how long a parcel takes to reach you.",
     },
+    "/same-day": {
+        title: "Same Day delivery from shops near you",
+        description:
+            "Groceries, pharmacy and hot food from shops in your city, delivered in a two hour window you pick. See which areas VeloDash covers today.",
+    },
     "/sell": {
         title: "Sell with VeloDash",
         description:

@@ -287,6 +287,8 @@ describe("PrerenderService.render", () => {
             .toContain("Shipping, duty and delivery times | VeloDash Shop");
         expect((await service.render("/sell", {}, SITE))?.html)
             .toContain("Sell with VeloDash | VeloDash Shop");
+        expect((await service.render("/same-day", {}, SITE))?.html)
+            .toContain("Same Day delivery from shops near you | VeloDash Shop");
     });
 
     it("treats a trailing slash as the same page", async () => {

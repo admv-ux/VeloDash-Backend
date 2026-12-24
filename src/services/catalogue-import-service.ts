@@ -5,6 +5,7 @@ import { createServiceLogger } from "../utils/logger";
 import { restrictedReason } from "../config/restricted-items";
 import { ProductCategory as ProductCategoryEntity } from "../models/product-category";
 import { ConciergeTier, screenForTier } from "../config/concierge-chains";
+import { ConciergeService, conciergeService } from "./concierge-service";
 
 const log = createServiceLogger("CatalogueImport");
 
@@ -90,6 +91,8 @@ export interface ImportResult {
     restrictedSkipped: number;
     /** Image fields that did not point at an image file, so were not stored. */
     imagesIgnored: number;
+    /** Items given the desk's own picture because the menu carried none. */
+    imagesFromLibrary: number;
     /** Shelves registered as browsable categories by this run. */
     categoriesAdded: number;
     /** Which screen those shelves now appear on. */
@@ -534,6 +537,52 @@ export class CatalogueImportService {
     }
 
     /**
+     * Give every pictureless concierge item the desk's picture for its name.
+     *
+     * The library only applies at import time, and by then thousands of
+     * items may already be sitting on a shelf with nothing but a grey box:
+     * the 24 Walmart items imported before this existed had no picture
+     * between them. This is the catching-up pass, and because it matches on
+     * the item's name rather than on anything stored, it is the same rule the
+     * importer uses and gives the same answer.
+     *
+     * Only fills blanks. An item that already has a photo keeps it, so this
+     * cannot overwrite a good picture with a generic one, and it is safe to
+     * press as often as anyone likes.
+     */
+    async applyItemImages(): Promise<{ filled: number; looked: number; entries: number }> {
+        const map = await conciergeService.itemImageMap();
+        const entries = Object.keys(map).length;
+        if (entries === 0) return { filled: 0, looked: 0, entries: 0 };
+
+        const stores = await this.merchantProfileRepo.find({
+            where: { fulfillmentType: FulfillmentType.CONCIERGE_PICKUP },
+        });
+        let filled = 0;
+        let looked = 0;
+        for (const store of stores) {
+            const products = await this.productRepo.find({
+                where: { merchantId: store.userId },
+            });
+            for (const product of products) {
+                if (product.images && product.images.length > 0) continue;
+                looked++;
+                const url = ConciergeService.pickItemImage(
+                    map,
+                    store.conciergeChainSlug,
+                    product.name,
+                );
+                if (!url) continue;
+                product.images = [url];
+                await this.productRepo.save(product);
+                filled++;
+            }
+        }
+        log.info("Filled in missing item pictures", { filled, looked, entries });
+        return { filled, looked, entries };
+    }
+
+    /**
      * Import one store's catalogue.
      *
      * Idempotent per item: an item already carrying the store's external id
@@ -628,12 +677,17 @@ export class CatalogueImportService {
             skipped: preRejected,
             restrictedSkipped,
             imagesIgnored: 0,
+            imagesFromLibrary: 0,
             categoriesAdded: 0,
             categoryType: categoryTypeForTier(profile.conciergeTier),
             priceBufferPercent: buffer,
             aggregatorDiscountPercent: aggregatorDiscount,
             ...(input.dryRun ? { dryRun: true, sample: [] } : {}),
         };
+
+        // One read for the whole run: the picture library is a settings row,
+        // not something to fetch per item.
+        const itemImages = await conciergeService.itemImageMap();
 
         // Existing items for this store, by external id, read once rather
         // than per product.
@@ -670,8 +724,22 @@ export class CatalogueImportService {
             const price = bufferedPrice(shelf, buffer);
             // A field that held a page rather than a picture is dropped and
             // counted, so a catalogue of grey boxes has a stated reason.
-            const image = directImageUrl(raw.imageUrl);
+            let image = directImageUrl(raw.imageUrl);
             if (raw.imageUrl && !image) result.imagesIgnored++;
+            // A menu almost never carries a usable photo, and a Big Mac is
+            // the same Big Mac at every branch, so fall back to the picture
+            // the desk filed against the item's name.
+            if (!image) {
+                const fromLibrary = ConciergeService.pickItemImage(
+                    itemImages,
+                    profile.conciergeChainSlug,
+                    raw.name,
+                );
+                if (fromLibrary) {
+                    image = fromLibrary;
+                    result.imagesFromLibrary++;
+                }
+            }
             const found = byExternalId.get(externalId);
 
             if (input.dryRun) {

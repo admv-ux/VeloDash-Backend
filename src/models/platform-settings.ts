@@ -398,6 +398,17 @@ export class PlatformSettings {
     @Column({ type: "jsonb", default: () => "'[]'::jsonb" })
     conciergeServiceAreas: Array<{ city: string; state: string; zips: string[] }>;
 
+    /**
+     * One picture per item, reused by every branch that sells it.
+     *
+     * A scraped menu almost never carries a usable photo, and a Big Mac is
+     * the same Big Mac in Apopka and in Burbank, so the picture belongs to
+     * the item and not to the storefront. Keyed "<chainSlug>/<item>", or
+     * "*\/<item>" for something every chain sells under the same name.
+     */
+    @Column({ type: "jsonb", default: () => "'{}'::jsonb" })
+    conciergeItemImages: Record<string, string>;
+
     @Column({ type: "boolean", default: true })
     isActive: boolean;
 

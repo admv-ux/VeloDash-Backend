@@ -14,6 +14,7 @@ import {
     ConciergeTier,
     TIER_LEAD_MINUTES,
     LAUNCH_AREAS,
+    chainBySlug,
 } from "../config/concierge-chains";
 
 const log = createServiceLogger("ConciergeController");
@@ -450,6 +451,81 @@ export class ConciergeController {
             });
         } catch (error) {
             log.error("Error registering imported shelves", { error: (error as Error).message });
+            return res.status(400).json({ message: (error as Error).message });
+        }
+    };
+
+    /**
+     * The item picture library: one photo per item, reused by every branch
+     * that sells it.
+     *
+     * A scraped menu almost never carries a usable photo, and a Big Mac is
+     * the same Big Mac in Apopka and in Burbank, so the picture belongs to
+     * the item rather than to the storefront.
+     */
+    getItemImages = async (_req: AuthRequest, res: Response) => {
+        try {
+            const map = await conciergeService.itemImageMap();
+            const items = Object.entries(map).map(([key, url]) => {
+                const slash = key.indexOf("/");
+                const chainSlug = key.slice(0, slash);
+                return {
+                    key,
+                    chainSlug: chainSlug === "*" ? null : chainSlug,
+                    chainName: chainSlug === "*" ? null : chainBySlug(chainSlug)?.name ?? chainSlug,
+                    item: key.slice(slash + 1),
+                    url,
+                };
+            });
+            items.sort((a, b) => a.item.localeCompare(b.item));
+            return res.json({ items, total: items.length });
+        } catch (error) {
+            log.error("Error reading item pictures", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    setItemImage = async (req: AuthRequest, res: Response) => {
+        try {
+            const name = String(req.body?.item ?? "").trim();
+            if (!name) return res.status(400).json({ message: "item is required" });
+            const rawChain = req.body?.chainSlug;
+            const chainSlug =
+                typeof rawChain === "string" && rawChain.trim() && rawChain !== "*"
+                    ? rawChain.trim()
+                    : null;
+            const rawUrl = req.body?.url;
+            const url = typeof rawUrl === "string" && rawUrl.trim() ? rawUrl.trim() : null;
+            if (url && !/^https?:\/\//i.test(url)) {
+                return res.status(400).json({ message: "A picture URL must start with http" });
+            }
+            const out = await conciergeService.setItemImage(chainSlug, name, url);
+            return res.json({
+                ...out,
+                message: url
+                    ? `Saved. Every branch selling "${name}" will use it.`
+                    : `Cleared the picture for "${name}".`,
+            });
+        } catch (error) {
+            log.error("Error saving an item picture", { error: (error as Error).message });
+            return res.status(400).json({ message: (error as Error).message });
+        }
+    };
+
+    /** Fill in the items that are already on a shelf with nothing to show. */
+    applyItemImages = async (_req: AuthRequest, res: Response) => {
+        try {
+            const out = await catalogueImportService.applyItemImages();
+            return res.json({
+                ...out,
+                message: out.entries === 0
+                    ? "No pictures in the library yet, so there was nothing to apply."
+                    : out.filled
+                        ? `${out.filled} of ${out.looked} pictureless items now have one.`
+                        : `Nothing matched: none of the ${out.looked} pictureless items is in the library.`,
+            });
+        } catch (error) {
+            log.error("Error applying item pictures", { error: (error as Error).message });
             return res.status(400).json({ message: (error as Error).message });
         }
     };

@@ -1790,6 +1790,9 @@ router.post("/concierge/import", adminRole, conciergeController.importCatalogue)
 router.post("/concierge/register-shelves", adminRole, conciergeController.registerShelves);
 router.get("/concierge/service-areas", adminRole, conciergeController.getServiceAreas);
 router.put("/concierge/service-areas", adminRole, conciergeController.setServiceAreas);
+router.get("/concierge/item-images", adminRole, conciergeController.getItemImages);
+router.put("/concierge/item-images", adminRole, conciergeController.setItemImage);
+router.post("/concierge/apply-item-images", adminRole, conciergeController.applyItemImages);
 
 // Standing Apify feeds, so a shelf does not go stale between hand imports.
 // Each one hands back a webhook URL to paste into the actor's integrations

@@ -107,6 +107,26 @@ export function cleanServiceAreas(raw: unknown): LaunchArea[] {
 }
 
 /**
+ * The key an item's picture is filed under.
+ *
+ * Menus spell the same thing a dozen ways: "Big Mac", "Big Mac®",
+ * "BIG MAC  (Meal)". Case, punctuation and runs of spaces are all noise, so
+ * they come out, and what is left is what two branches of a chain agree on.
+ */
+export function itemImageKey(name: string | null | undefined): string {
+    return String(name ?? "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .slice(0, 120);
+}
+
+/** Where one chain's picture for an item is filed. */
+export function chainItemKey(chainSlug: string | null | undefined, name: string): string {
+    return `${chainSlug || "*"}/${itemImageKey(name)}`;
+}
+
+/**
  * Merge the chain marks off several settings rows, oldest first so the most
  * recently touched row wins a chain both of them name.
  *
@@ -1041,6 +1061,77 @@ export class ConciergeService {
             changed++;
         }
         return changed;
+    }
+
+    /**
+     * Every item picture the desk has set.
+     *
+     * Same global row as the chain marks, and never throws: a picture is
+     * decoration, and a settings read that fails must not take an import or
+     * a shelf down with it.
+     */
+    async itemImageMap(): Promise<Record<string, string>> {
+        try {
+            const row = await this.settingsRepo.findOne({
+                where: { country: CONTACT_SETTINGS_COUNTRY },
+            });
+            return row?.conciergeItemImages || {};
+        } catch (e) {
+            log.warn("Could not read item pictures", { error: (e as Error).message });
+            return {};
+        }
+    }
+
+    /**
+     * The picture for one item at one chain.
+     *
+     * The chain's own entry wins; "*" is the fallback, for something every
+     * shop sells under the same name. Both are looked up on the same
+     * normalised key, so "Big Mac®" and "BIG MAC" find the same photo.
+     */
+    static pickItemImage(
+        map: Record<string, string>,
+        chainSlug: string | null | undefined,
+        name: string,
+    ): string | null {
+        const own = map[chainItemKey(chainSlug, name)];
+        if (typeof own === "string" && own.trim()) return own.trim();
+        const any = map[chainItemKey(null, name)];
+        return typeof any === "string" && any.trim() ? any.trim() : null;
+    }
+
+    async itemImage(chainSlug: string | null | undefined, name: string): Promise<string | null> {
+        return ConciergeService.pickItemImage(await this.itemImageMap(), chainSlug, name);
+    }
+
+    /**
+     * Set or clear one item's picture.
+     *
+     * Pass no chain for a picture every shop may use. Clearing removes the
+     * entry rather than storing a blank, so the map stays a list of answers.
+     */
+    async setItemImage(
+        chainSlug: string | null,
+        name: string,
+        url: string | null,
+    ): Promise<{ key: string; url: string | null; entries: number }> {
+        const key = itemImageKey(name);
+        if (!key) throw new Error("An item name is required");
+        if (chainSlug && !chainBySlug(chainSlug)) {
+            throw new Error(`Unknown concierge chain: ${chainSlug}`);
+        }
+        const row = await this.settingsRepo.findOne({
+            where: { country: CONTACT_SETTINGS_COUNTRY },
+        });
+        if (!row) throw new Error("Platform settings are not set up yet");
+
+        const map = { ...(row.conciergeItemImages || {}) };
+        const full = chainItemKey(chainSlug, name);
+        if (url) map[full] = url;
+        else delete map[full];
+        row.conciergeItemImages = map;
+        await this.settingsRepo.save(row);
+        return { key: full, url, entries: Object.keys(map).length };
     }
 
     /**

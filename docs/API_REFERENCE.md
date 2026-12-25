@@ -524,7 +524,7 @@ POST /api/v1/driver/rides/:id/complete
 **Body:** `{ "phoneNumber": "+233..." }`
 
 **Notes:**
-- Driver earnings (80% of fare) are automatically credited to driver's wallet
+- Driver earnings (85% of the trip subtotal, which excludes the rider service fee) are automatically credited to driver's wallet
 - Cash payments are auto-confirmed on completion
 - Customer and driver both get notifications
 
@@ -991,7 +991,7 @@ These are internal backend services. Frontend doesn't call them directly - they 
 |---------|-------------|
 | **FareService** | Calculates fare: base price + (pricePerKm × distance) + (pricePerMin × duration). Applies surge multiplier (capped at 2.5×). Validates and applies promo codes. Enforces minimum fare per vehicle type. |
 | **WalletService** | Creates wallets on first access. Credits (ride earnings, refunds) and debits (ride payments). Tracks every transaction with balanceBefore/balanceAfter. Generates unique references (`CR-xxx`, `DB-xxx`). |
-| **PaymentService** | Routes payments to correct handler based on method (momo/wallet/cash). Splits every payment: 20% platform fee, 80% driver earnings. Credits driver wallet on ride completion. Handles Paystack webhooks. |
+| **PaymentService** | Routes payments to correct handler based on method (momo/wallet/cash). Splits every payment: the driver is credited 85% of the trip subtotal, and the platform keeps 15% commission plus the 5% rider service fee. Credits driver wallet on ride completion. Handles Paystack webhooks. |
 | **PaystackProvider** | Implements the `PaymentProvider` interface. Initiates momo charges via Paystack API. Auto-detects network (MTN/Vodafone/AirtelTigo) from phone prefix. Converts GHS ↔ pesewas. Verifies webhook signatures (HMAC SHA512). |
 | **RedisLocationService** | Stores driver locations in Redis hashes (TTL 5 min). Tracks driver online/busy status. Finds nearby drivers using Haversine distance formula. Manages ride tracking data and broadcast sets. |
 | **DriverMatchService** | Searches for available drivers by vehicle type. Escalates search radius: 15km → 30km → 45km. Filters by verified/approved driver profile. Broadcasts ride requests to matched drivers via notifications. |
@@ -1052,10 +1052,29 @@ pending | approved | rejected
 ```
 
 ### Commission Split
+
+All three shares are fractions of the **trip subtotal** (base + distance + time,
+after surge). The rider service fee is charged on top of the subtotal, not taken
+out of it.
+
 ```
-Platform: 20%
-Driver:   80%
+Driver payout:        85% of subtotal
+Platform commission:  15% of subtotal
+Rider service fee:     5% of subtotal, added on top
 ```
+
+So the rider pays 105% of subtotal. Measured against what the rider actually
+pays, the driver takes 85/105 = 81% and the platform takes 20/105 = 19%.
+
+Earlier versions of this page said "Platform: 20% / Driver: 80%". Those two
+numbers never shared a denominator: 20% is the platform's share of the subtotal
+(15% commission plus the 5% service fee), so it cannot be paired with a driver
+share of the rider's total. Quote a denominator with every percentage here.
+
+Source of truth: `PLATFORM_COMMISSION_RATE` and `SERVICE_FEE_RATE` in
+`src/config/pricing.ts`. Both are overridable per country by
+`platform_settings.rideCommissionRate`, which read 15.00 in all ten country rows
+on 25 December 2026.
 
 ### Surge Pricing
 ```

@@ -235,6 +235,53 @@ describe("stores", () => {
     });
 });
 
+describe("shelf", () => {
+    /** A query builder that answers with the rows it was handed. */
+    function withProducts(svc: any, rows: any[]) {
+        const qb: any = {
+            where: () => qb,
+            andWhere: () => qb,
+            orderBy: () => qb,
+            addOrderBy: () => qb,
+            skip: () => qb,
+            take: () => qb,
+            getManyAndCount: async () => [rows, rows.length],
+        };
+        svc.productRepo.createQueryBuilder = () => qb;
+        return svc;
+    }
+
+    it("carries the storefront's own sign", async () => {
+        const svc = withProducts(
+            build({ store: { ...CONCIERGE_STORE, logoUrl: "https://cdn.example.com/branch.png" } }),
+            [],
+        );
+        const out: any = await svc.shelf("store1");
+        expect(out.store.logoUrl).toBe("https://cdn.example.com/branch.png");
+    });
+
+    it("falls back to the chain's sign when the branch has none of its own", async () => {
+        const svc = withProducts(build(), []);
+        jest.spyOn(conciergeService, "chainLogoMap").mockResolvedValue({
+            walmart: "https://cdn.example.com/walmart.png",
+        } as any);
+        const out: any = await svc.shelf("store1");
+        expect(out.store.logoUrl).toBe("https://cdn.example.com/walmart.png");
+    });
+
+    it("gives null rather than a broken frame when neither has one", async () => {
+        const svc = withProducts(build(), []);
+        const out: any = await svc.shelf("store1");
+        expect(out.store.logoUrl).toBeNull();
+    });
+
+    it("tells the shopper the minimum before they fill anything in", async () => {
+        const svc = withProducts(build(), []);
+        const out: any = await svc.shelf("store1");
+        expect(out.store.minimumOrder).toBeGreaterThan(0);
+    });
+});
+
 describe("publicOrder", () => {
     const wireOrder = (over: any = {}) => {
         const svc = build();

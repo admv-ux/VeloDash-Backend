@@ -153,6 +153,15 @@ export class SameDayOrderService {
                 name: store.businessName,
                 tier: store.conciergeTier ?? null,
                 zip: store.storeZipCode,
+                // The storefront's own sign, falling back to its chain's.
+                // Same resolution the shop list uses, because the shelf page
+                // had the store's name and no picture of any kind until the
+                // first product with a photo loaded underneath it.
+                logoUrl:
+                    store.logoUrl
+                    || (store.conciergeChainSlug
+                        ? (await conciergeService.chainLogoMap())[store.conciergeChainSlug] ?? null
+                        : null),
                 // Told here rather than discovered at the till. The app's
                 // checkout refuses a basket under this, and a shopper who
                 // only finds that out after filling in an address and a

@@ -5,7 +5,7 @@ import { createServiceLogger } from "../utils/logger";
 import { restrictedReason } from "../config/restricted-items";
 import { ProductCategory as ProductCategoryEntity } from "../models/product-category";
 import { ConciergeTier, screenForTier } from "../config/concierge-chains";
-import { ConciergeService, conciergeService } from "./concierge-service";
+import { ConciergeService, conciergeService, itemImageKey, chainItemKey } from "./concierge-service";
 
 const log = createServiceLogger("CatalogueImport");
 
@@ -534,6 +534,66 @@ export class CatalogueImportService {
 
         log.info("Registered imported shelves", { added, shelves, byType: counts });
         return { byType: counts, added, shelves };
+    }
+
+    /**
+     * Fill the library from the pictures already on the shelves.
+     *
+     * The library starts empty, so the Fill-in pass has nothing to give out
+     * and the whole thing only pays off once somebody has typed hundreds of
+     * URLs by hand. But a scrape does carry photos for *some* rows, and one
+     * branch's photo of a tin of beans is every branch's photo of it. This
+     * reads what is already there and files it under the item's name, which
+     * turns one store's good import into every store's pictures.
+     *
+     * Never overwrites. Running it twice adds nothing the second time.
+     *
+     * everyChain files under "*" instead of under the chain the picture came
+     * from. Right for produce and packaged goods, wrong for an own-brand
+     * item, so it is the caller's choice rather than a guess made here.
+     */
+    async harvestItemImages(opts: { everyChain?: boolean } = {}): Promise<{
+        learned: number;
+        scanned: number;
+        entries: number;
+    }> {
+        const stores = await this.merchantProfileRepo.find({
+            where: { fulfillmentType: FulfillmentType.CONCIERGE_PICKUP },
+        });
+        const additions: Record<string, string> = {};
+        let scanned = 0;
+        for (const store of stores) {
+            // Only a storefront that stands for a chain. A concierge store
+            // with no chain behind it is somebody's test merchant, and its
+            // shelf is full of things like "Barber" and "Test" whose photos
+            // would then be handed to every real shop selling that word.
+            if (!store.conciergeChainSlug) continue;
+            const products = await this.productRepo.find({
+                where: { merchantId: store.userId },
+            });
+            for (const product of products) {
+                const url = product.images?.[0];
+                if (typeof url !== "string" || !/^https?:\/\//i.test(url.trim())) continue;
+                const name = itemImageKey(product.name);
+                if (!name) continue;
+                scanned++;
+                const key = chainItemKey(
+                    opts.everyChain ? null : store.conciergeChainSlug,
+                    product.name,
+                );
+                // First picture for a name wins, so a sweep gives the same
+                // answer whichever order the stores come back in.
+                if (!additions[key]) additions[key] = url.trim();
+            }
+        }
+        const out = await conciergeService.addItemImages(additions);
+        log.info("Learned item pictures from the shelves", {
+            scanned,
+            learned: out.added,
+            entries: out.entries,
+            everyChain: !!opts.everyChain,
+        });
+        return { learned: out.added, scanned, entries: out.entries };
     }
 
     /**

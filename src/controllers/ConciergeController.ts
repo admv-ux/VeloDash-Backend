@@ -3,6 +3,7 @@ import { AuthRequest } from "../middleware/role-middleware";
 import { conciergeService, cleanServiceAreas } from "../services/concierge-service";
 import { catalogueImportService } from "../services/catalogue-import-service";
 import { createServiceLogger } from "../utils/logger";
+import { OrderStatus } from "../models/order";
 import { MAX_DISPATCH_BOOST } from "../services/concierge-service";
 import {
     hasTemperatureSensitiveItems,
@@ -18,6 +19,27 @@ import {
 } from "../config/concierge-chains";
 
 const log = createServiceLogger("ConciergeController");
+
+/**
+ * The states a concierge order actually passes through, in order.
+ *
+ * Offered to the dashboard as the filter list rather than the whole
+ * OrderStatus enum: half of that enum belongs to merchant-sold orders and
+ * would only ever return nothing here.
+ */
+const CONCIERGE_ORDER_STATUSES = [
+    OrderStatus.AWAITING_PAYMENT,
+    OrderStatus.PENDING_CONCIERGE,
+    OrderStatus.ORDERED_AWAITING_PREP,
+    OrderStatus.READY_FOR_DELIVERY,
+    OrderStatus.DRIVER_ASSIGNED,
+    OrderStatus.PICKED_UP,
+    OrderStatus.IN_TRANSIT,
+    OrderStatus.DELIVERED,
+    OrderStatus.COMPLETED,
+    OrderStatus.CANCELLED,
+    OrderStatus.REFUNDED,
+];
 
 /**
  * One order as the operations desk needs to see it.
@@ -351,6 +373,86 @@ export class ConciergeController {
         }
     };
 
+    /**
+     * Correct the pickup facts on an order already placed.
+     *
+     * Same fields as markOrdered, no status change. The desk types a
+     * confirmation number off somebody else's screen, so there has to be a
+     * way to fix it that is not a database write.
+     */
+    updatePickupDetails = async (req: AuthRequest, res: Response) => {
+        try {
+            const order = await conciergeService.updatePickupDetails(
+                req.params.id,
+                {
+                    confirmationCode: req.body.confirmationCode,
+                    pickupName: req.body.pickupName,
+                    pickupInstructions: req.body.pickupInstructions,
+                    handoffType: req.body.handoffType,
+                    storeZipCode: req.body.storeZipCode,
+                    storeAddress: req.body.storeAddress,
+                    storeTotalPaid: req.body.storeTotalPaid,
+                    estimatedReadyAt: req.body.estimatedReadyAt,
+                },
+                req.user?.id ?? null,
+            );
+            return res.json({ message: "Pickup details updated", order: card(order) });
+        } catch (error) {
+            const message = (error as Error).message;
+            if (
+                message.includes("not found") ||
+                message.includes("required") ||
+                message.includes("has to be") ||
+                message.includes("not a valid") ||
+                message.includes("must be one of") ||
+                message.includes("can only be changed")
+            ) {
+                return res.status(400).json({ message });
+            }
+            log.error("Error updating concierge pickup details", { error: message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
+    /**
+     * Every concierge order, whatever state it is in.
+     *
+     * The queue shows the two states the desk acts on and nothing else, so
+     * an order disappears the moment it is released and nobody can see what
+     * became of it. This is that missing half of the screen.
+     */
+    listOrders = async (req: AuthRequest, res: Response) => {
+        try {
+            const raw = typeof req.query.status === "string" ? req.query.status.trim() : "";
+            const status = raw && raw !== "all"
+                ? (Object.values(OrderStatus).find((v) => v === raw) ?? null)
+                : null;
+            if (raw && raw !== "all" && !status) {
+                return res.status(400).json({ message: `Unknown status: ${raw}` });
+            }
+            const orders = await conciergeService.recentOrders({
+                status,
+                limit: Number(req.query.limit) || 40,
+            });
+            return res.json({
+                orders: orders.map((o: any) => ({
+                    ...card(o),
+                    driverName: o.driver
+                        ? `${o.driver.firstName ?? ""} ${o.driver.lastName ?? ""}`.trim() || null
+                        : null,
+                    driverPhone: o.driver?.phoneNumber ?? null,
+                    deliveredAt: o.deliveredAt ?? null,
+                    cancellationReason: o.cancellationReason ?? null,
+                })),
+                total: orders.length,
+                statuses: CONCIERGE_ORDER_STATUSES,
+            });
+        } catch (error) {
+            log.error("Error listing concierge orders", { error: (error as Error).message });
+            return res.status(500).json({ message: "Internal server error" });
+        }
+    };
+
     /** Step 4: the store says it is packed. Opens the job to drivers. */
     markReady = async (req: AuthRequest, res: Response) => {
         try {
@@ -508,6 +610,32 @@ export class ConciergeController {
             });
         } catch (error) {
             log.error("Error saving an item picture", { error: (error as Error).message });
+            return res.status(400).json({ message: (error as Error).message });
+        }
+    };
+
+    /**
+     * Read the pictures already on the shelves into the library.
+     *
+     * The quickest way to a library that is worth applying: an import that
+     * carried photos for a third of its rows becomes a photo for that third
+     * in every other branch of the chain.
+     */
+    harvestItemImages = async (req: AuthRequest, res: Response) => {
+        try {
+            const everyChain = req.body?.everyChain === true || req.body?.everyChain === "true";
+            const out = await catalogueImportService.harvestItemImages({ everyChain });
+            return res.json({
+                ...out,
+                everyChain,
+                message: out.scanned === 0
+                    ? "No concierge item has a picture yet, so there was nothing to learn from."
+                    : out.learned
+                        ? `Learned ${out.learned} picture${out.learned === 1 ? "" : "s"} from ${out.scanned} item${out.scanned === 1 ? "" : "s"}. Press Fill in blanks to spread them.`
+                        : `Nothing new: all ${out.scanned} pictures found are already in the library.`,
+            });
+        } catch (error) {
+            log.error("Error learning item pictures", { error: (error as Error).message });
             return res.status(400).json({ message: (error as Error).message });
         }
     };

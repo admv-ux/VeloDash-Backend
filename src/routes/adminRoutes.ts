@@ -1753,7 +1753,9 @@ router.post("/appearance/seed", adminRole, appearanceController.seedDefaults);
 // The desk sees what is waiting, records what the store gave us when we
 // bought the order, then releases the job to drivers once it is packed.
 router.get("/concierge/queue", adminRole, conciergeController.getQueue);
+router.get("/concierge/orders", adminRole, conciergeController.listOrders);
 router.post("/concierge/orders/:id/ordered", adminRole, conciergeController.markOrdered);
+router.patch("/concierge/orders/:id/details", adminRole, conciergeController.updatePickupDetails);
 router.post("/concierge/orders/:id/ready", adminRole, conciergeController.markReady);
 
 // The contact the order is placed under at the store. Ours, never the
@@ -1792,6 +1794,7 @@ router.get("/concierge/service-areas", adminRole, conciergeController.getService
 router.put("/concierge/service-areas", adminRole, conciergeController.setServiceAreas);
 router.get("/concierge/item-images", adminRole, conciergeController.getItemImages);
 router.put("/concierge/item-images", adminRole, conciergeController.setItemImage);
+router.post("/concierge/harvest-item-images", adminRole, conciergeController.harvestItemImages);
 router.post("/concierge/apply-item-images", adminRole, conciergeController.applyItemImages);
 
 // Standing Apify feeds, so a shelf does not go stale between hand imports.

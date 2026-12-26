@@ -1135,6 +1135,43 @@ export class ConciergeService {
     }
 
     /**
+     * Add several pictures at once, without overwriting an answer already given.
+     *
+     * One settings write for the whole batch. The harvest pass below finds
+     * hundreds of pictures in a single sweep, and saving the row once per
+     * picture would be hundreds of writes to the same JSON column, each one
+     * racing the last.
+     */
+    async addItemImages(additions: Record<string, string>): Promise<{ added: number; entries: number }> {
+        const keys = Object.keys(additions);
+        if (keys.length === 0) {
+            const map = await this.itemImageMap();
+            return { added: 0, entries: Object.keys(map).length };
+        }
+        const row = await this.settingsRepo.findOne({
+            where: { country: CONTACT_SETTINGS_COUNTRY },
+        });
+        if (!row) throw new Error("Platform settings are not set up yet");
+
+        const map = { ...(row.conciergeItemImages || {}) };
+        let added = 0;
+        for (const key of keys) {
+            // Never overwrite: a picture the desk chose by hand beats one
+            // scraped off a shelf, and this pass must stay safe to repeat.
+            if (map[key]) continue;
+            const url = additions[key];
+            if (typeof url !== "string" || !/^https?:\/\//i.test(url.trim())) continue;
+            map[key] = url.trim();
+            added++;
+        }
+        if (added > 0) {
+            row.conciergeItemImages = map;
+            await this.settingsRepo.save(row);
+        }
+        return { added, entries: Object.keys(map).length };
+    }
+
+    /**
      * The service areas in force, as the desk set them.
      *
      * Cached briefly because this is read on every product list, and the
@@ -1437,6 +1474,149 @@ export class ConciergeService {
             orderId, confirmation: order.conciergeConfirmationCode,
         });
         return saved;
+    }
+
+    /**
+     * Correct the pickup facts after the order was placed.
+     *
+     * markOrdered takes these once, at the moment the desk buys the basket,
+     * and then refuses to run again. That is right for the status change and
+     * wrong for the facts: a confirmation number is read off someone else's
+     * screen and mistyped, a store rings back with a different bay, and the
+     * only repair was a direct write to the database. A driver standing at a
+     * counter with the wrong number collects nothing.
+     *
+     * Allowed while the order is ours to fix: placed with the store, or
+     * released but not yet collected. Once a driver has the bag the facts
+     * are history and editing them would rewrite what happened.
+     */
+    async updatePickupDetails(
+        orderId: string,
+        details: {
+            confirmationCode?: string | null;
+            pickupName?: string | null;
+            pickupInstructions?: string | null;
+            handoffType?: PickupHandoffType | null;
+            storeZipCode?: string | null;
+            storeAddress?: string | null;
+            storeTotalPaid?: number | null;
+            estimatedReadyAt?: string | null;
+        },
+        adminId: string | null,
+    ): Promise<Order> {
+        const order = await this.orderRepo.findOne({ where: { id: orderId } });
+        if (!order) throw new Error("Order not found");
+
+        const editable: OrderStatus[] = [
+            OrderStatus.PENDING_CONCIERGE,
+            OrderStatus.ORDERED_AWAITING_PREP,
+            OrderStatus.READY_FOR_DELIVERY,
+            OrderStatus.DRIVER_ASSIGNED,
+        ];
+        if (!editable.includes(order.status)) {
+            throw new Error(
+                `This order is ${order.status}. Pickup details can only be changed before it is collected.`,
+            );
+        }
+
+        const changed: string[] = [];
+        const text = (v: string | null | undefined) =>
+            typeof v === "string" ? v.trim() : undefined;
+
+        const code = text(details.confirmationCode);
+        if (code !== undefined) {
+            if (!code) throw new Error("A store confirmation number is required");
+            if (code !== order.conciergeConfirmationCode) changed.push("confirmation number");
+            order.conciergeConfirmationCode = code;
+        }
+        const name = text(details.pickupName);
+        if (name !== undefined) {
+            if (!name) throw new Error("A pickup name is required");
+            if (name !== order.conciergePickupName) changed.push("pickup name");
+            order.conciergePickupName = name;
+        }
+        const instructions = text(details.pickupInstructions);
+        if (instructions !== undefined) {
+            order.conciergePickupInstructions = instructions || null;
+            changed.push("instructions");
+        }
+        if (details.handoffType !== undefined && details.handoffType !== null) {
+            if (!Object.values(PickupHandoffType).includes(details.handoffType)) {
+                throw new Error(
+                    `handoffType must be one of: ${Object.values(PickupHandoffType).join(", ")}`,
+                );
+            }
+            if (details.handoffType !== order.conciergeHandoffType) changed.push("handover");
+            order.conciergeHandoffType = details.handoffType;
+        }
+        const zip = text(details.storeZipCode);
+        if (zip) {
+            // Dispatch matches drivers on this, so moving it after release
+            // moves which drivers can see the job. Allowed, because the
+            // alternative is a job offered in the wrong town.
+            if (zip !== order.storeZipCode) changed.push("store zip");
+            order.storeZipCode = zip;
+        }
+        const address = text(details.storeAddress);
+        if (address !== undefined) {
+            order.storeAddress = address || null;
+            changed.push("store address");
+        }
+        if (details.storeTotalPaid !== undefined && details.storeTotalPaid !== null) {
+            const paid = Number(details.storeTotalPaid);
+            if (!Number.isFinite(paid) || paid < 0) {
+                throw new Error("The store total has to be a number");
+            }
+            order.conciergeStoreTotalPaid = Math.round(paid * 100) / 100;
+            changed.push("store total");
+        }
+        if (details.estimatedReadyAt !== undefined) {
+            if (details.estimatedReadyAt) {
+                const readyAt = new Date(details.estimatedReadyAt);
+                if (Number.isNaN(readyAt.getTime())) {
+                    throw new Error("The estimated ready time is not a valid date");
+                }
+                order.conciergeEstimatedReadyAt = readyAt;
+            } else {
+                order.conciergeEstimatedReadyAt = null;
+            }
+            changed.push("ready time");
+        }
+
+        const saved = await this.orderRepo.save(order);
+        // Same status in and out: this records WHAT was corrected, which is
+        // the only trace of a mistyped number ever having existed.
+        await this.record(
+            saved,
+            saved.status,
+            saved.status,
+            adminId,
+            changed.length ? `Pickup details corrected: ${changed.join(", ")}` : "Pickup details saved",
+        );
+        log.info("Concierge pickup details updated", { orderId, changed });
+        return saved;
+    }
+
+    /**
+     * Every concierge order, whatever state it is in.
+     *
+     * The two queue columns only hold the two states the desk acts on, so
+     * the moment an order is released it vanishes from the screen. That is
+     * most of the day's work gone: nobody could see whether the thing they
+     * released ten minutes ago has a driver, or was delivered, or failed.
+     */
+    async recentOrders(opts: { status?: OrderStatus | null; limit?: number } = {}): Promise<Order[]> {
+        const limit = Math.min(Math.max(Number(opts.limit) || 40, 1), 200);
+        // A concierge order is one bought from a store rather than sold by a
+        // merchant, and the store zip is what every one of them carries.
+        const where: Record<string, unknown> = { storeZipCode: Not(IsNull()) };
+        if (opts.status) where.status = opts.status;
+        return this.orderRepo.find({
+            where,
+            relations: { customer: true, driver: true, merchant: { merchantProfile: true } },
+            order: { createdAt: "DESC" },
+            take: limit,
+        });
     }
 
     // ── Store accounts ──────────────────────────────────────────────

@@ -29,12 +29,28 @@ const log = createServiceLogger("ImageProbe");
  *    form, so it goes through the same host guard the catalogue fetcher
  *    uses. Without it this is a port scanner for the cluster's own
  *    services.
+ *
+ * The answer is three-valued on purpose. "I asked and it is a page" and
+ * "I could not reach it to ask" are different facts, and collapsing them
+ * into false makes the admin screens either too strict or too trusting.
  */
 
 const PROBE_TIMEOUT_MS = 6_000;
 /** A ceiling on how many distinct shapes one import may ask about. */
 const MAX_PROBES = 40;
 const USER_AGENT = "VeloDash-Catalogue-Import/1.0";
+
+/**
+ * What the server said about a URL.
+ *
+ * image        it answered, and the content type is a picture
+ * not-image    it answered, and it is not: a page, a 404, a blocked address
+ * unreachable  nothing was learned: a timeout, a refusal to serve us, a 5xx
+ */
+export type PictureVerdict = "image" | "not-image" | "unreachable";
+
+/** Statuses that tell us about our access rather than about the content. */
+const ACCESS_DENIED = new Set([401, 403, 405, 429]);
 
 /** Host plus the first two path segments: enough to tell a photo route from a page route. */
 export function probeKey(url: URL): string {
@@ -50,7 +66,7 @@ export function probeKey(url: URL): string {
  * believed.
  */
 export class ImageProber {
-    private verdicts = new Map<string, boolean>();
+    private verdicts = new Map<string, PictureVerdict>();
     private spent = 0;
 
     /** How many requests this import actually made. */
@@ -58,14 +74,20 @@ export class ImageProber {
         return this.spent;
     }
 
+    /** True only when a server said so. The importer wants one bit. */
     async isImage(raw: string): Promise<boolean> {
+        return (await this.inspect(raw)) === "image";
+    }
+
+    /** What the server said, for callers that treat silence and refusal differently. */
+    async inspect(raw: string): Promise<PictureVerdict> {
         let url: URL;
         try {
             url = new URL(raw);
         } catch {
-            return false;
+            return "not-image";
         }
-        if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+        if (url.protocol !== "http:" && url.protocol !== "https:") return "not-image";
 
         const key = probeKey(url);
         const known = this.verdicts.get(key);
@@ -74,7 +96,7 @@ export class ImageProber {
         // Out of budget. Not "no": an unanswered question is not a refusal,
         // and saying no here would drop pictures for a reason the operator
         // can neither see nor fix.
-        if (this.spent >= MAX_PROBES) return false;
+        if (this.spent >= MAX_PROBES) return "unreachable";
 
         this.spent++;
         const verdict = await this.ask(url);
@@ -82,11 +104,13 @@ export class ImageProber {
         return verdict;
     }
 
-    private async ask(url: URL): Promise<boolean> {
+    private async ask(url: URL): Promise<PictureVerdict> {
         try {
             await assertPublicHost(url.hostname);
         } catch {
-            return false;
+            // A private address is a refusal, never a maybe: no caller may
+            // fall back to trusting the shape of one.
+            return "not-image";
         }
 
         const controller = new AbortController();
@@ -110,15 +134,21 @@ export class ImageProber {
                     },
                 });
             }
-            if (!res.ok && res.status !== 206) return false;
+            if (!res.ok && res.status !== 206) {
+                // 403 from a CDN that will not serve robots says nothing
+                // about the file behind the URL; 400 and 404 do.
+                return ACCESS_DENIED.has(res.status) || res.status >= 500
+                    ? "unreachable"
+                    : "not-image";
+            }
             const type = (res.headers.get("content-type") || "").toLowerCase();
-            return type.startsWith("image/");
+            return type.startsWith("image/") ? "image" : "not-image";
         } catch (e) {
             log.debug("Could not ask about a picture", {
                 host: url.host,
                 error: (e as Error).message,
             });
-            return false;
+            return "unreachable";
         } finally {
             clearTimeout(timer);
         }
@@ -161,15 +191,34 @@ export function looksLikeImage(raw: unknown): string | null {
  * logo site's product page: all three saved without complaint and all three
  * showed a broken image on every storefront of that chain. A page accepted
  * silently is worse than a paste refused out loud.
+ *
+ * Unlike the importer, this always asks, even when the shape already looks
+ * like a picture. The shape rule exists to keep a two thousand row import
+ * down to one request; here it would save a single human one HEAD and buy
+ * a broken mark on every storefront of a chain. Wikimedia is the standing
+ * example: .../640px-Walmart_logo.svg.png ends in .png, passes every shape
+ * rule there is, and answers 400 text/html, because that host only renders
+ * the widths it lists.
+ *
+ * Shape is still the fallback, but only when nothing was learned. A host
+ * that refuses our requests from the cluster must not cost the operator a
+ * URL that is plainly a .jpg.
  */
 export async function assertPicture(raw: string): Promise<string> {
     const value = String(raw || "").trim();
     if (!/^https?:\/\//i.test(value)) {
         throw new Error("A picture link has to start with http or https.");
     }
-    const byShape = looksLikeImage(value);
-    if (byShape) return byShape;
-    if (await new ImageProber().isImage(value)) return value;
+    const verdict = await new ImageProber().inspect(value);
+    if (verdict === "image") return value;
+    if (verdict === "unreachable") {
+        if (looksLikeImage(value)) return value;
+        throw new Error(
+            "That link could not be opened from the server, and its address " +
+            "does not end in a picture file name. Check it, or use a link " +
+            "ending in .jpg, .png or .webp.",
+        );
+    }
     throw new Error(
         "That link is not a picture. Open it: if it shows a page rather than " +
         "the image on its own, right click the image and copy the image address.",

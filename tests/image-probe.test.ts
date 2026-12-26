@@ -155,11 +155,55 @@ describe("assertPicture", () => {
         (assertPublicHost as jest.Mock).mockResolvedValue(undefined);
     });
 
-    it("takes a link whose shape already says picture, without a request", async () => {
-        const fetchMock = jest.fn();
+    it("asks even when the shape already says picture", async () => {
+        const fetchMock = jest.fn().mockResolvedValue(reply("image/jpeg"));
         global.fetch = fetchMock as any;
         await expect(assertPicture("https://cdn.example.com/a.jpg")).resolves.toBe(
             "https://cdn.example.com/a.jpg",
+        );
+        expect(fetchMock).toHaveBeenCalled();
+    });
+
+    // The real one: upload.wikimedia.org only renders the thumbnail widths it
+    // lists, and answers every other width with a 400 text/html page. The URL
+    // still ends .png, so shape alone would have saved it and put a broken
+    // mark on every Walmart storefront.
+    it("refuses a .png address whose server answers with a page", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("text/html; charset=utf-8", 400)) as any;
+        await expect(
+            assertPicture(
+                "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b1/W.svg/640px-W.svg.png",
+            ),
+        ).rejects.toThrow(/not a picture/i);
+    });
+
+    it("keeps a picture address when the host will not answer us at all", async () => {
+        global.fetch = jest.fn().mockRejectedValue(new Error("ETIMEDOUT")) as any;
+        await expect(assertPicture("https://cdn.example.com/a.jpg")).resolves.toBe(
+            "https://cdn.example.com/a.jpg",
+        );
+    });
+
+    it("keeps a picture address when the host refuses robots", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("text/html", 403)) as any;
+        await expect(assertPicture("https://www.kroger.com/i/a.jpg")).resolves.toBe(
+            "https://www.kroger.com/i/a.jpg",
+        );
+    });
+
+    it("refuses an extensionless link that could not be reached", async () => {
+        global.fetch = jest.fn().mockRejectedValue(new Error("ETIMEDOUT")) as any;
+        await expect(assertPicture("https://example.com/p/1")).rejects.toThrow(
+            /could not be opened/i,
+        );
+    });
+
+    it("never trusts the shape of a private address", async () => {
+        (assertPublicHost as jest.Mock).mockRejectedValue(new Error("blocked"));
+        const fetchMock = jest.fn();
+        global.fetch = fetchMock as any;
+        await expect(assertPicture("http://169.254.169.254/latest/meta-data.png")).rejects.toThrow(
+            /not a picture/i,
         );
         expect(fetchMock).not.toHaveBeenCalled();
     });

@@ -44,10 +44,11 @@ const USER_AGENT = "VeloDash-Catalogue-Import/1.0";
  * What the server said about a URL.
  *
  * image        it answered, and the content type is a picture
+ * vector        an SVG: a picture on the web, and nothing in the app
  * not-image    it answered, and it is not: a page, a 404, a blocked address
  * unreachable  nothing was learned: a timeout, a refusal to serve us, a 5xx
  */
-export type PictureVerdict = "image" | "not-image" | "unreachable";
+export type PictureVerdict = "image" | "vector" | "not-image" | "unreachable";
 
 /** Statuses that tell us about our access rather than about the content. */
 const ACCESS_DENIED = new Set([401, 403, 405, 429]);
@@ -142,6 +143,13 @@ export class ImageProber {
                     : "not-image";
             }
             const type = (res.headers.get("content-type") || "").toLowerCase();
+            // SVG is the one content type that is honestly a picture and
+            // still useless to us. The app draws every logo and product
+            // photo with React Native's Image, which decodes no SVG on
+            // either platform; react-native-svg is installed but SvgUri is
+            // used nowhere. So an .svg mark looks right on the website and
+            // is simply absent on a phone, which is worse than a refusal.
+            if (type.startsWith("image/svg")) return "vector";
             return type.startsWith("image/") ? "image" : "not-image";
         } catch (e) {
             log.debug("Could not ask about a picture", {
@@ -211,6 +219,12 @@ export async function assertPicture(raw: string): Promise<string> {
     }
     const verdict = await new ImageProber().inspect(value);
     if (verdict === "image") return value;
+    if (verdict === "vector") {
+        throw new Error(
+            "That link is an SVG. It would look right on the website and show " +
+            "nothing in the app. Use a PNG, JPG or WebP link instead.",
+        );
+    }
     if (verdict === "unreachable") {
         if (looksLikeImage(value)) return value;
         throw new Error(

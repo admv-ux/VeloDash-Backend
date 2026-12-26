@@ -48,6 +48,13 @@ describe("ImageProber", () => {
         expect(prober.probes).toBe(1);
     });
 
+    it("does not count an SVG as a picture for the importer either", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("image/svg+xml")) as any;
+        const prober = new ImageProber();
+        await expect(prober.isImage("https://cdn.example.com/brand/mark")).resolves.toBe(false);
+        await expect(prober.inspect("https://cdn.example.com/brand/mark")).resolves.toBe("vector");
+    });
+
     it("refuses a server that says html", async () => {
         global.fetch = jest.fn().mockResolvedValue(reply("text/html; charset=utf-8")) as any;
         await expect(new ImageProber().isImage("https://www.walmart.com/ip/123")).resolves.toBe(false);
@@ -195,6 +202,20 @@ describe("assertPicture", () => {
         global.fetch = jest.fn().mockRejectedValue(new Error("ETIMEDOUT")) as any;
         await expect(assertPicture("https://example.com/p/1")).rejects.toThrow(
             /could not be opened/i,
+        );
+    });
+
+    it("refuses an SVG, which the app cannot draw", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("image/svg+xml")) as any;
+        await expect(
+            assertPicture("https://www.frysfood.com/cdn/images/freshCart.svg"),
+        ).rejects.toThrow(/SVG/);
+    });
+
+    it("tells the operator what to use instead of the SVG", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("image/svg+xml")) as any;
+        await expect(assertPicture("https://example.com/logo.svg")).rejects.toThrow(
+            /PNG, JPG or WebP/i,
         );
     });
 

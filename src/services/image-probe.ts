@@ -124,3 +124,54 @@ export class ImageProber {
         }
     }
 }
+
+/**
+ * What a picture link looks like, before anybody is asked anything.
+ *
+ * Lives here rather than beside the importer so the admin screens can use it
+ * too: the importer imports the concierge service, so the concierge service
+ * cannot import the importer back.
+ */
+const IMAGE_PATH = /\.(jpe?g|png|webp|gif|avif)$/i;
+const IMAGE_QUERY = /(^|&)(format|fmt|fm|ext)=(jpe?g|png|webp|avif|gif)(&|$)/i;
+/** Adobe Scene7, which Target and a long tail of chains serve every photo from. */
+const IMAGE_ROUTE = /\/is\/image\//i;
+
+/** The URL, if its shape alone says picture. Null means "ask", not "no". */
+export function looksLikeImage(raw: unknown): string | null {
+    if (typeof raw !== "string") return null;
+    const value = raw.trim();
+    if (!/^https?:\/\//i.test(value)) return null;
+    try {
+        const url = new URL(value);
+        if (IMAGE_PATH.test(url.pathname)) return value;
+        if (IMAGE_ROUTE.test(url.pathname)) return value;
+        if (IMAGE_QUERY.test(url.search.replace(/^\?/, ""))) return value;
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * The URL if it is a picture, or a sentence saying why it is not.
+ *
+ * For the admin screens, where somebody pastes one link and presses save.
+ * Three of the chain marks on this platform were a Google share link and a
+ * logo site's product page: all three saved without complaint and all three
+ * showed a broken image on every storefront of that chain. A page accepted
+ * silently is worse than a paste refused out loud.
+ */
+export async function assertPicture(raw: string): Promise<string> {
+    const value = String(raw || "").trim();
+    if (!/^https?:\/\//i.test(value)) {
+        throw new Error("A picture link has to start with http or https.");
+    }
+    const byShape = looksLikeImage(value);
+    if (byShape) return byShape;
+    if (await new ImageProber().isImage(value)) return value;
+    throw new Error(
+        "That link is not a picture. Open it: if it shows a page rather than " +
+        "the image on its own, right click the image and copy the image address.",
+    );
+}

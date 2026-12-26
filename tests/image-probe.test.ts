@@ -1,4 +1,4 @@
-import { ImageProber, probeKey } from "../src/services/image-probe";
+import { ImageProber, probeKey, looksLikeImage, assertPicture } from "../src/services/image-probe";
 
 jest.mock("../src/services/catalogue-source", () => ({
     assertPublicHost: jest.fn().mockResolvedValue(undefined),
@@ -120,5 +120,78 @@ describe("ImageProber", () => {
         global.fetch = fetchMock as any;
         await new ImageProber().isImage("https://cdn.example.com/a/b");
         expect(fetchMock.mock.calls[0][1].headers["User-Agent"]).toBe("VeloDash-Catalogue-Import/1.0");
+    });
+});
+
+describe("looksLikeImage", () => {
+    it("settles the shapes without asking anybody", () => {
+        for (const url of [
+            "https://cdn.example.com/a/product.jpg",
+            "https://cdn.example.com/x.PNG",
+            "https://cdn.example.com/i?format=webp",
+            "https://cdn.example.com/i?wid=600&fmt=webp",
+            "https://target.scene7.com/is/image/Target/GUEST_abc?wid=600",
+            // What an upload to our own storage comes back as. It must pass by
+            // shape, because probing it would point an outbound request at our
+            // own host and the guard would refuse it.
+            "https://api.velocouriersvc.com/velo-uploads/products/user-1/abc.jpeg",
+        ]) {
+            expect(looksLikeImage(url)).toBe(url);
+        }
+    });
+
+    it("does not settle a page, so it gets asked instead", () => {
+        expect(looksLikeImage("https://share.google/mXKsRoi1m3zrvwBfq")).toBeNull();
+        expect(looksLikeImage("https://worldvectorlogo.com/logo/costco-wholesale")).toBeNull();
+        expect(looksLikeImage("https://www.walmart.com/ip/123")).toBeNull();
+    });
+});
+
+describe("assertPicture", () => {
+    const realFetch = global.fetch;
+    afterEach(() => {
+        global.fetch = realFetch;
+        jest.clearAllMocks();
+        (assertPublicHost as jest.Mock).mockResolvedValue(undefined);
+    });
+
+    it("takes a link whose shape already says picture, without a request", async () => {
+        const fetchMock = jest.fn();
+        global.fetch = fetchMock as any;
+        await expect(assertPicture("https://cdn.example.com/a.jpg")).resolves.toBe(
+            "https://cdn.example.com/a.jpg",
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("takes an extensionless link once its server says image", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("image/png")) as any;
+        await expect(assertPicture("https://www.kroger.com/product/images/a")).resolves.toBe(
+            "https://www.kroger.com/product/images/a",
+        );
+    });
+
+    it("refuses the three marks that shipped as broken images", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("text/html")) as any;
+        for (const url of [
+            "https://share.google/mXKsRoi1m3zrvwBfq",
+            "https://share.google/JCAZcF9gUrItxS9SB",
+            "https://worldvectorlogo.com/logo/costco-wholesale",
+        ]) {
+            await expect(assertPicture(url)).rejects.toThrow(/not a picture/i);
+        }
+    });
+
+    it("says what to do about it rather than only refusing", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("text/html")) as any;
+        await expect(assertPicture("https://example.com/p/1")).rejects.toThrow(
+            /copy the image address/i,
+        );
+    });
+
+    it("refuses anything that is not an http link", async () => {
+        await expect(assertPicture("not a url")).rejects.toThrow(/http or https/i);
+        await expect(assertPicture("")).rejects.toThrow(/http or https/i);
+        await expect(assertPicture("ftp://example.com/a.jpg")).rejects.toThrow(/http or https/i);
     });
 });

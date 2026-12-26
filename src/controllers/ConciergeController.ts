@@ -3,6 +3,7 @@ import { AuthRequest } from "../middleware/role-middleware";
 import { conciergeService, cleanServiceAreas } from "../services/concierge-service";
 import { catalogueImportService } from "../services/catalogue-import-service";
 import { fetchCatalogueRows, CatalogueSourceError } from "../services/catalogue-source";
+import { assertPicture } from "../services/image-probe";
 import { createServiceLogger } from "../utils/logger";
 import { OrderStatus } from "../models/order";
 import { MAX_DISPATCH_BOOST } from "../services/concierge-service";
@@ -521,8 +522,16 @@ export class ConciergeController {
             if (!slug) return res.status(400).json({ message: "A chain is required" });
             const raw = req.body?.logoUrl;
             const url = typeof raw === "string" && raw.trim() ? raw.trim() : null;
-            if (url && !/^https?:\/\//i.test(url)) {
-                return res.status(400).json({ message: "The logo must be an http or https URL" });
+            if (url) {
+                // Proved, not assumed. Three of the chain marks on this
+                // platform were a Google share link and a logo site's product
+                // page: each saved without complaint and each showed a broken
+                // image on every storefront of that chain.
+                try {
+                    await assertPicture(url);
+                } catch (e) {
+                    return res.status(400).json({ message: (e as Error).message });
+                }
             }
             const result = await conciergeService.setChainLogo(slug, url);
             return res.json({
@@ -601,8 +610,12 @@ export class ConciergeController {
                     : null;
             const rawUrl = req.body?.url;
             const url = typeof rawUrl === "string" && rawUrl.trim() ? rawUrl.trim() : null;
-            if (url && !/^https?:\/\//i.test(url)) {
-                return res.status(400).json({ message: "A picture URL must start with http" });
+            if (url) {
+                try {
+                    await assertPicture(url);
+                } catch (e) {
+                    return res.status(400).json({ message: (e as Error).message });
+                }
             }
             const out = await conciergeService.setItemImage(chainSlug, name, url);
             return res.json({
@@ -711,8 +724,12 @@ export class ConciergeController {
         try {
             const raw = req.body?.logoUrl;
             const url = typeof raw === "string" && raw.trim() ? raw.trim() : null;
-            if (url && !/^https?:\/\//i.test(url)) {
-                return res.status(400).json({ message: "The logo must be an http or https URL" });
+            if (url) {
+                try {
+                    await assertPicture(url);
+                } catch (e) {
+                    return res.status(400).json({ message: (e as Error).message });
+                }
             }
             const store = await conciergeService.setStoreLogo(String(req.params.id), url);
             return res.json({

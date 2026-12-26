@@ -6,7 +6,7 @@ import { restrictedReason } from "../config/restricted-items";
 import { ProductCategory as ProductCategoryEntity } from "../models/product-category";
 import { ConciergeTier, screenForTier } from "../config/concierge-chains";
 import { ConciergeService, conciergeService, itemImageKey, chainItemKey } from "./concierge-service";
-import { ImageProber } from "./image-probe";
+import { ImageProber, looksLikeImage } from "./image-probe";
 
 const log = createServiceLogger("CatalogueImport");
 
@@ -190,16 +190,7 @@ export function stockForImport(raw: { stock?: number | null; inStock?: boolean }
     return CONCIERGE_STOCK_UNITS;
 }
 
-/** An image file, rather than a page that happens to have pictures on it. */
-const IMAGE_PATH = /\.(jpe?g|png|webp|gif|avif)$/i;
-const IMAGE_QUERY = /(^|&)(format|fmt|fm|ext)=(jpe?g|png|webp|avif|gif)(&|$)/i;
-/**
- * Adobe Scene7, which Target, Lowe's, Office Depot and a long tail of other
- * chains all serve photos from. The path carries no extension and the query
- * is often only a width, so neither rule above sees it, and every Target
- * import loses every picture.
- */
-const IMAGE_ROUTE = /\/is\/image\//i;
+
 
 /**
  * The image URL, if it actually points at an image.
@@ -226,18 +217,10 @@ export function pickImageUrl(row: Record<string, unknown>, keys: readonly string
 }
 
 export function directImageUrl(raw: unknown): string | null {
-    if (typeof raw !== "string") return null;
-    const value = raw.trim();
-    if (!/^https?:\/\//i.test(value)) return null;
-    try {
-        const url = new URL(value);
-        if (IMAGE_PATH.test(url.pathname)) return value;
-        if (IMAGE_ROUTE.test(url.pathname)) return value;
-        if (IMAGE_QUERY.test(url.search.replace(/^\?/, ""))) return value;
-        return null;
-    } catch {
-        return null;
-    }
+    // One definition, shared with the admin screens. It used to live here,
+    // which meant the importer and the logo form disagreed about what a
+    // picture was, and the form was the one that was wrong.
+    return looksLikeImage(raw);
 }
 
 /**

@@ -1078,17 +1078,37 @@ on 25 December 2026.
 
 ### Surge Pricing
 ```
-Max multiplier: 2.5×
+Max multiplier: 1.4×
 Day types: weekday | weekend | all
 Rules are time-based (startHour → endHour)
 ```
 
-### Driver Search Radius Escalation
+This said 2.5x until 26 December 2026, which was the figure before the dynamic
+fare migration. Competitors spike to 3.0x in peak or rain; the cap exists so we
+do not. Surge applies to the trip subtotal only, never to the 5% service fee.
+
+Source of truth: `MAX_SURGE_MULTIPLIER` in `src/config/pricing.ts`, enforced by
+`clampSurge`. Overridable per country by `platform_settings.maxSurgeMultiplier`,
+which read 1.40 in all ten country rows on 26 December 2026. Earlier migrations
+set 2.50 for Ghana and 2.00 for several others; migration
+`1750100000000-DynamicFareArchitecture` brought every row above 1.40 back down
+to it, so the old per-country spread no longer exists.
+
+### Driver Search Radius
+
 ```
-Round 1: 15 km
-Round 2: 30 km
-Round 3: 45 km
+One pass: 20 km
 ```
+
+This said three escalating rounds of 15, 30 and 45 km until 26 December 2026.
+There is one round, and it is 20 km: `SEARCH_RADII` in
+`src/services/driver-match-service.ts`. The escalation loop is still there and
+still reads the array, so adding a second figure to it is all a wider search
+would take, but today the array holds one.
+
+Forty-five km is also not a radius anybody wants matched: it is most of an hour
+each way before the trip starts. A rider offered a driver that far out is a
+rider who waits and then cancels.
 
 ### Redis Keys & TTLs
 ```

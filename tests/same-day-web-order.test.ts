@@ -175,6 +175,23 @@ describe("checkout guards", () => {
         expect((svc as any).cartService.clearCart).toHaveBeenCalled();
     });
 
+    it("works for somebody who has never had a cart", async () => {
+        // Which is every single person ordering from the website for the
+        // first time. clearCart throws "Cart not found" for them, and the
+        // very first call in the checkout is a clearCart, so this threw on
+        // every real first order until it was caught.
+        const svc = build();
+        (svc as any).cartService.clearCart = jest.fn().mockRejectedValue(new Error("Cart not found"));
+        const out = await svc.checkout(good as any);
+        expect(out.orderId).toBe("o1");
+    });
+
+    it("still reports a cart failure that is not an absent cart", async () => {
+        const svc = build();
+        (svc as any).cartService.clearCart = jest.fn().mockRejectedValue(new Error("database is on fire"));
+        await expect(svc.checkout(good as any)).rejects.toThrow(/database is on fire/);
+    });
+
     it("empties the cart when the app's checkout refuses the order", async () => {
         const svc = build();
         (svc as any).orderService.checkout = jest.fn().mockRejectedValue(

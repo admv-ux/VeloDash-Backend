@@ -228,7 +228,7 @@ export class SameDayOrderService {
 
         // One basket at a time. Anything left in this guest's cart from an
         // abandoned attempt would otherwise be bought and charged for.
-        await this.cartService.clearCart(customerId);
+        await this.emptyCart(customerId);
         for (const line of lines) {
             try {
                 await this.cartService.addItem(customerId, {
@@ -248,7 +248,7 @@ export class SameDayOrderService {
         // cart would happily hold another merchant's item and the whole
         // order would then be bought from the wrong counter.
         if (cart.merchantId !== store.userId) {
-            await this.cartService.clearCart(customerId);
+            await this.emptyCart(customerId);
             throw new SameDayError("Those items are not all from this shop.");
         }
 
@@ -280,7 +280,7 @@ export class SameDayOrderService {
         } catch (e) {
             // checkout rolls its own order back on failure, so the only thing
             // left behind is the cart.
-            await this.cartService.clearCart(customerId).catch(() => undefined);
+            await this.emptyCart(customerId);
             throw new SameDayError((e as Error).message);
         }
 
@@ -377,6 +377,22 @@ export class SameDayOrderService {
     }
 
     // ── internals ────────────────────────────────────────────────────
+
+    /**
+     * Empty this customer's cart, including when they have never had one.
+     *
+     * clearCart throws "Cart not found" for a first-time shopper, which is
+     * every single person ordering from the website for the first time: the
+     * very first call in the checkout threw and no web order could be placed
+     * at all.
+     */
+    private async emptyCart(userId: string): Promise<void> {
+        try {
+            await this.cartService.clearCart(userId);
+        } catch (e) {
+            if (!/Cart not found/i.test((e as Error).message)) throw e;
+        }
+    }
 
     private async requireStore(storeId: string): Promise<MerchantProfile> {
         const store = storeId

@@ -93,6 +93,8 @@ export interface ImportResult {
     imagesIgnored: number;
     /** Items given the desk's own picture because the menu carried none. */
     imagesFromLibrary: number;
+    /** Pictures this import added to the library for every other branch. */
+    imagesLearned: number;
     /** Shelves registered as browsable categories by this run. */
     categoriesAdded: number;
     /** Which screen those shelves now appear on. */
@@ -738,6 +740,7 @@ export class CatalogueImportService {
             restrictedSkipped,
             imagesIgnored: 0,
             imagesFromLibrary: 0,
+            imagesLearned: 0,
             categoriesAdded: 0,
             categoryType: categoryTypeForTier(profile.conciergeTier),
             priceBufferPercent: buffer,
@@ -748,6 +751,11 @@ export class CatalogueImportService {
         // One read for the whole run: the picture library is a settings row,
         // not something to fetch per item.
         const itemImages = await conciergeService.itemImageMap();
+        // Pictures this import is bringing that the library does not have
+        // yet. Collected here and written in one go at the end: saving the
+        // settings row once per item would be hundreds of writes to the same
+        // JSON column, each one racing the last.
+        const learned: Record<string, string> = {};
 
         // Existing items for this store, by external id, read once rather
         // than per product.
@@ -799,6 +807,13 @@ export class CatalogueImportService {
                     image = fromLibrary;
                     result.imagesFromLibrary++;
                 }
+            } else if (!input.dryRun) {
+                // And the other direction. A photo this import brought is a
+                // photo every other branch of this chain can use, which is
+                // the whole point of keying pictures by the item's name. Set
+                // aside and written once at the end rather than saving the
+                // settings row per item.
+                learned[chainItemKey(profile.conciergeChainSlug, raw.name)] = image;
             }
             const found = byExternalId.get(externalId);
 
@@ -862,8 +877,19 @@ export class CatalogueImportService {
             result.categoryType,
         );
 
+        // What this import taught the library. Best effort: a settings write
+        // that fails must not undo a shelf that is already saved.
+        let imagesLearned = 0;
+        try {
+            imagesLearned = (await conciergeService.addItemImages(learned)).added;
+        } catch (e) {
+            log.warn("Could not file this import's pictures", { error: (e as Error).message });
+        }
+        result.imagesLearned = imagesLearned;
+
         log.info("Catalogue imported", {
             storeId: input.merchantId,
+            imagesLearned,
             created: result.created,
             updated: result.updated,
             skipped: result.skipped.length,

@@ -153,6 +153,11 @@ export class SameDayOrderService {
                 name: store.businessName,
                 tier: store.conciergeTier ?? null,
                 zip: store.storeZipCode,
+                // Told here rather than discovered at the till. The app's
+                // checkout refuses a basket under this, and a shopper who
+                // only finds that out after filling in an address and a
+                // phone number has been wasted.
+                minimumOrder: await this.minimumOrder(),
             },
             products: rows.map((p) => ({
                 id: p.id,
@@ -236,7 +241,7 @@ export class SameDayOrderService {
                     quantity: line.quantity,
                 } as any);
             } catch (e) {
-                throw new SameDayError((e as Error).message);
+                throw new SameDayError(readableReason(e));
             }
         }
 
@@ -281,7 +286,7 @@ export class SameDayOrderService {
             // checkout rolls its own order back on failure, so the only thing
             // left behind is the cart.
             await this.emptyCart(customerId);
-            throw new SameDayError((e as Error).message);
+            throw new SameDayError(readableReason(e));
         }
 
         const url = result.payment?.authorizationUrl;
@@ -391,6 +396,23 @@ export class SameDayOrderService {
             await this.cartService.clearCart(userId);
         } catch (e) {
             if (!/Cart not found/i.test((e as Error).message)) throw e;
+        }
+    }
+
+    /**
+     * The smallest concierge basket, read from the same settings row the
+     * app's own checkout reads. Never guessed: two numbers would disagree
+     * the first time somebody changed one of them.
+     */
+    private async minimumOrder(): Promise<number> {
+        try {
+            const { PlatformSettings } = await import("../../models/platform-settings");
+            const row = await AppDataSource.getRepository(PlatformSettings).findOne({
+                where: { country: "US", isActive: true },
+            });
+            return Number(row?.conciergeMinimumOrder ?? 30);
+        } catch {
+            return 30;
         }
     }
 
@@ -509,6 +531,25 @@ export class SameDayOrderService {
         await this.buyerProfileRepo.save(this.buyerProfileRepo.create({ userId, fullName }));
     }
 
+}
+
+/**
+ * The app throws some of its refusals as a JSON blob, so the basket can show
+ * a progress bar towards the minimum order. A browser shown that raw prints
+ * `{"type":"BELOW_MOV","message":"Add $ 27.01 more..."}` at somebody trying
+ * to buy milk. The sentence inside is the part meant for a person.
+ */
+function readableReason(e: unknown): string {
+    const raw = (e as Error)?.message ?? "Something went wrong.";
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) return trimmed;
+    try {
+        const parsed = JSON.parse(trimmed);
+        const message = parsed?.message;
+        return typeof message === "string" && message.trim() ? message.trim() : trimmed;
+    } catch {
+        return trimmed;
+    }
 }
 
 /** What a shopper is told, which is not the same as what the desk sees. */

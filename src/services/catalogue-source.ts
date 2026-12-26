@@ -64,7 +64,7 @@ export function isBlockedAddress(address: string): boolean {
 }
 
 /** Every address a hostname answers with has to be allowed, not just the first. */
-async function assertPublicHost(hostname: string): Promise<void> {
+export async function assertPublicHost(hostname: string): Promise<void> {
     if (net.isIP(hostname)) {
         if (isBlockedAddress(hostname)) {
             throw new CatalogueSourceError("That address is not one we will fetch from.");

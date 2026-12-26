@@ -188,6 +188,20 @@ describe("image URLs from a scrape", () => {
         );
     });
 
+    it("keeps the retail CDN shapes that have no extension anywhere in them", () => {
+        // Scene7, which Target and a long tail of chains serve every photo
+        // from. The path has no extension and the query is a width, so both
+        // of the original rules missed it and every Target import lost every
+        // picture.
+        const scene7 = "https://target.scene7.com/is/image/Target/GUEST_abc?wid=600&qlt=80";
+        expect(directImageUrl(scene7)).toBe(scene7);
+        // And the other spelling of the format key.
+        const fmt = "https://cdn.example.com/i?wid=600&fmt=webp";
+        expect(directImageUrl(fmt)).toBe(fmt);
+        const walmart = "https://i5.walmartimages.com/seo/item_abc.jpeg?odnHeight=640";
+        expect(directImageUrl(walmart)).toBe(walmart);
+    });
+
     it("drops a link that is a page rather than a picture", () => {
         // This is the one that shipped grey boxes to the inventory screen.
         expect(directImageUrl("https://unsplash.com")).toBeNull();

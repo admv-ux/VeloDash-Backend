@@ -1,0 +1,124 @@
+import { ImageProber, probeKey } from "../src/services/image-probe";
+
+jest.mock("../src/services/catalogue-source", () => ({
+    assertPublicHost: jest.fn().mockResolvedValue(undefined),
+}));
+
+const { assertPublicHost } = require("../src/services/catalogue-source");
+
+function reply(type: string | null, status = 200): any {
+    return {
+        ok: status >= 200 && status < 300,
+        status,
+        headers: { get: (k: string) => (k.toLowerCase() === "content-type" ? type : null) },
+    };
+}
+
+describe("probeKey", () => {
+    it("keys on the host and the first two path segments", () => {
+        expect(probeKey(new URL("https://target.scene7.com/is/image/Target/GUEST_1?wid=600")))
+            .toBe("target.scene7.com/is/image");
+        expect(probeKey(new URL("https://target.scene7.com/is/image/Target/GUEST_2?wid=90")))
+            .toBe("target.scene7.com/is/image");
+    });
+
+    it("separates a photo route from a page route on the same host", () => {
+        expect(probeKey(new URL("https://www.kroger.com/product/images/large/front/1")))
+            .not.toBe(probeKey(new URL("https://www.kroger.com/p/some-item/0001")));
+    });
+
+    it("handles a bare host", () => {
+        expect(probeKey(new URL("https://cdn.example.com"))).toBe("cdn.example.com/");
+    });
+});
+
+describe("ImageProber", () => {
+    const realFetch = global.fetch;
+
+    afterEach(() => {
+        global.fetch = realFetch;
+        jest.clearAllMocks();
+        (assertPublicHost as jest.Mock).mockResolvedValue(undefined);
+    });
+
+    it("believes a server that says image", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("image/jpeg")) as any;
+        const prober = new ImageProber();
+        await expect(prober.isImage("https://www.kroger.com/product/images/large/front/1")).resolves.toBe(true);
+        expect(prober.probes).toBe(1);
+    });
+
+    it("refuses a server that says html", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("text/html; charset=utf-8")) as any;
+        await expect(new ImageProber().isImage("https://www.walmart.com/ip/123")).resolves.toBe(false);
+    });
+
+    it("asks once per host and path shape, not once per row", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("image/webp")) as any;
+        const prober = new ImageProber();
+        for (let i = 0; i < 25; i++) {
+            await prober.isImage(`https://target.scene7.com/is/image/Target/GUEST_${i}?wid=600`);
+        }
+        expect(prober.probes).toBe(1);
+        expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks again for a different route on the same host", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("image/png")) as any;
+        const prober = new ImageProber();
+        await prober.isImage("https://www.kroger.com/product/images/a");
+        await prober.isImage("https://www.kroger.com/p/thing");
+        expect(prober.probes).toBe(2);
+    });
+
+    it("falls back to a one byte GET when HEAD is refused", async () => {
+        const fetchMock = jest
+            .fn()
+            .mockResolvedValueOnce(reply(null, 405))
+            .mockResolvedValueOnce(reply("image/avif", 206));
+        global.fetch = fetchMock as any;
+        await expect(new ImageProber().isImage("https://cdn.example.com/x/y")).resolves.toBe(true);
+        expect(fetchMock.mock.calls[0][1].method).toBe("HEAD");
+        expect(fetchMock.mock.calls[1][1].method).toBe("GET");
+        expect(fetchMock.mock.calls[1][1].headers.Range).toBe("bytes=0-0");
+    });
+
+    it("stops after the probe budget so one bad feed cannot stall an import", async () => {
+        global.fetch = jest.fn().mockResolvedValue(reply("image/jpeg")) as any;
+        const prober = new ImageProber();
+        for (let i = 0; i < 60; i++) {
+            await prober.isImage(`https://host${i}.example.com/a/b`);
+        }
+        expect(prober.probes).toBe(40);
+    });
+
+    it("never calls a blocked address", async () => {
+        (assertPublicHost as jest.Mock).mockRejectedValue(new Error("nope"));
+        const fetchMock = jest.fn();
+        global.fetch = fetchMock as any;
+        await expect(new ImageProber().isImage("http://169.254.169.254/latest/meta-data")).resolves.toBe(false);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("says no to a URL that is not a URL, without spending a probe", async () => {
+        const fetchMock = jest.fn();
+        global.fetch = fetchMock as any;
+        const prober = new ImageProber();
+        await expect(prober.isImage("not a url")).resolves.toBe(false);
+        await expect(prober.isImage("ftp://example.com/a.jpg")).resolves.toBe(false);
+        expect(prober.probes).toBe(0);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("treats a network failure as not an image rather than throwing", async () => {
+        global.fetch = jest.fn().mockRejectedValue(new Error("ECONNRESET")) as any;
+        await expect(new ImageProber().isImage("https://cdn.example.com/a/b")).resolves.toBe(false);
+    });
+
+    it("sends a generic user agent and no personal detail", async () => {
+        const fetchMock = jest.fn().mockResolvedValue(reply("image/jpeg"));
+        global.fetch = fetchMock as any;
+        await new ImageProber().isImage("https://cdn.example.com/a/b");
+        expect(fetchMock.mock.calls[0][1].headers["User-Agent"]).toBe("VeloDash-Catalogue-Import/1.0");
+    });
+});

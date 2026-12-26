@@ -6,6 +6,7 @@ import { restrictedReason } from "../config/restricted-items";
 import { ProductCategory as ProductCategoryEntity } from "../models/product-category";
 import { ConciergeTier, screenForTier } from "../config/concierge-chains";
 import { ConciergeService, conciergeService, itemImageKey, chainItemKey } from "./concierge-service";
+import { ImageProber } from "./image-probe";
 
 const log = createServiceLogger("CatalogueImport");
 
@@ -91,6 +92,8 @@ export interface ImportResult {
     restrictedSkipped: number;
     /** Image fields that did not point at an image file, so were not stored. */
     imagesIgnored: number;
+    /** The first few of those URLs, so the operator can see what the feed sent. */
+    imagesIgnoredSample: string[];
     /** Items given the desk's own picture because the menu carried none. */
     imagesFromLibrary: number;
     /** Pictures this import added to the library for every other branch. */
@@ -189,7 +192,14 @@ export function stockForImport(raw: { stock?: number | null; inStock?: boolean }
 
 /** An image file, rather than a page that happens to have pictures on it. */
 const IMAGE_PATH = /\.(jpe?g|png|webp|gif|avif)$/i;
-const IMAGE_QUERY = /(^|&)(format|fm|ext)=(jpe?g|png|webp|avif)(&|$)/i;
+const IMAGE_QUERY = /(^|&)(format|fmt|fm|ext)=(jpe?g|png|webp|avif|gif)(&|$)/i;
+/**
+ * Adobe Scene7, which Target, Lowe's, Office Depot and a long tail of other
+ * chains all serve photos from. The path carries no extension and the query
+ * is often only a width, so neither rule above sees it, and every Target
+ * import loses every picture.
+ */
+const IMAGE_ROUTE = /\/is\/image\//i;
 
 /**
  * The image URL, if it actually points at an image.
@@ -222,6 +232,7 @@ export function directImageUrl(raw: unknown): string | null {
     try {
         const url = new URL(value);
         if (IMAGE_PATH.test(url.pathname)) return value;
+        if (IMAGE_ROUTE.test(url.pathname)) return value;
         if (IMAGE_QUERY.test(url.search.replace(/^\?/, ""))) return value;
         return null;
     } catch {
@@ -739,6 +750,7 @@ export class CatalogueImportService {
             skipped: preRejected,
             restrictedSkipped,
             imagesIgnored: 0,
+            imagesIgnoredSample: [],
             imagesFromLibrary: 0,
             imagesLearned: 0,
             categoriesAdded: 0,
@@ -756,6 +768,10 @@ export class CatalogueImportService {
         // settings row once per item would be hundreds of writes to the same
         // JSON column, each one racing the last.
         const learned: Record<string, string> = {};
+
+        // One prober for the whole import, so a retailer whose photos have no
+        // extension costs one question rather than one per row.
+        const prober = new ImageProber();
 
         // Existing items for this store, by external id, read once rather
         // than per product.
@@ -793,7 +809,24 @@ export class CatalogueImportService {
             // A field that held a page rather than a picture is dropped and
             // counted, so a catalogue of grey boxes has a stated reason.
             let image = directImageUrl(raw.imageUrl);
-            if (raw.imageUrl && !image) result.imagesIgnored++;
+            if (raw.imageUrl && !image) {
+                // The shape rules could not settle it, so ask the server
+                // rather than throw the URL away. This is what rescues the
+                // extensionless CDNs: Target, Kroger and anyone else whose
+                // photos simply do not look like photos.
+                const candidate = typeof raw.imageUrl === "string" ? raw.imageUrl.trim() : "";
+                if (candidate && await prober.isImage(candidate)) {
+                    image = candidate;
+                } else {
+                    result.imagesIgnored++;
+                    // A count is not something an operator can act on. The
+                    // first few URLs are, because one look says whether the
+                    // feed carries product pages in its image field.
+                    if (result.imagesIgnoredSample.length < 10 && candidate) {
+                        result.imagesIgnoredSample.push(candidate);
+                    }
+                }
+            }
             // A menu almost never carries a usable photo, and a Big Mac is
             // the same Big Mac at every branch, so fall back to the picture
             // the desk filed against the item's name.
@@ -890,6 +923,8 @@ export class CatalogueImportService {
         log.info("Catalogue imported", {
             storeId: input.merchantId,
             imagesLearned,
+            imagesIgnored: result.imagesIgnored,
+            imageProbes: prober.probes,
             created: result.created,
             updated: result.updated,
             skipped: result.skipped.length,

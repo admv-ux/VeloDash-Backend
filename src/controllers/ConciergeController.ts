@@ -2,6 +2,7 @@ import { Response } from "express";
 import { AuthRequest } from "../middleware/role-middleware";
 import { conciergeService, cleanServiceAreas } from "../services/concierge-service";
 import { catalogueImportService } from "../services/catalogue-import-service";
+import { fetchCatalogueRows, CatalogueSourceError } from "../services/catalogue-source";
 import { createServiceLogger } from "../utils/logger";
 import { OrderStatus } from "../models/order";
 import { MAX_DISPATCH_BOOST } from "../services/concierge-service";
@@ -56,9 +57,11 @@ function card(o: any) {
         currency: o.currency,
         totalAmount: Number(o.totalAmount),
         items: o.items,
-        customerName: o.customer
-            ? `${o.customer.firstName ?? ""} ${o.customer.lastName ?? ""}`.trim()
-            : null,
+        // The name lives on the buyer profile. User has no firstName or
+        // lastName column at all, so the old `${firstName} ${lastName}` read
+        // as an empty string on every card the desk has ever seen, and the
+        // line simply never rendered.
+        customerName: o.customer?.buyerProfile?.fullName?.trim() || null,
         customerPhone: o.customer?.phoneNumber ?? null,
         storeName: o.merchant?.merchantProfile?.businessName ?? null,
         merchantId: o.merchantId,
@@ -437,9 +440,9 @@ export class ConciergeController {
             return res.json({
                 orders: orders.map((o: any) => ({
                     ...card(o),
-                    driverName: o.driver
-                        ? `${o.driver.firstName ?? ""} ${o.driver.lastName ?? ""}`.trim() || null
-                        : null,
+                    driverName: o.driver?.driverProfile?.fullName?.trim()
+                        || o.driver?.buyerProfile?.fullName?.trim()
+                        || null,
                     driverPhone: o.driver?.phoneNumber ?? null,
                     deliveredAt: o.deliveredAt ?? null,
                     cancellationReason: o.cancellationReason ?? null,
@@ -822,6 +825,21 @@ export class ConciergeController {
 
     importCatalogue = async (req: AuthRequest, res: Response) => {
         try {
+            // A link instead of a paste. Nothing else about the import
+            // changes: the rows a link gives are the rows the box took, and
+            // they go through the same normalising and the same rules.
+            let rows = req.body.rows;
+            let source: { url: string; format: string; fetched: number } | undefined;
+            const sourceUrl = typeof req.body.sourceUrl === "string" ? req.body.sourceUrl.trim() : "";
+            if (sourceUrl) {
+                const fetched = await fetchCatalogueRows(sourceUrl);
+                rows = fetched.rows;
+                source = { url: fetched.url, format: fetched.format, fetched: fetched.rows.length };
+                if (fetched.rows.length === 0) {
+                    return res.status(400).json({ message: "That link gave no rows at all." });
+                }
+            }
+
             const result = await catalogueImportService.importStore({
                 merchantId: req.body.merchantId,
                 storeZipCode: req.body.storeZipCode,
@@ -830,15 +848,19 @@ export class ConciergeController {
                 aggregatorDiscountPercent: req.body.aggregatorDiscountPercent,
                 currency: req.body.currency,
                 products: req.body.products,
-                rows: req.body.rows,
+                rows,
                 dryRun: req.body.dryRun === true,
                 excludeRestricted: req.body.excludeRestricted !== false,
             });
             return res.json({
                 message: result.dryRun ? "Dry run only, nothing saved" : "Catalogue imported",
                 ...result,
+                source,
             });
         } catch (error) {
+            if (error instanceof CatalogueSourceError) {
+                return res.status(400).json({ message: error.message });
+            }
             const message = (error as Error).message;
             // Everything the service throws is something the operator can fix
             // by changing the file or the form.

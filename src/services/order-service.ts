@@ -96,6 +96,13 @@ export interface CheckoutInput {
      */
     substitutionPreference?: SubstitutionPreference;
     substitutionNote?: string;
+
+    /**
+     * Set only by the website, where the shopper pays on a page rather than
+     * in the app. Sends the card charge through Stripe hosted Checkout in
+     * the order's own currency instead of the app's Paystack redirect.
+     */
+    hostedCheckout?: { successUrl: string; cancelUrl: string; description?: string };
 }
 
 export interface CheckoutResult {
@@ -628,6 +635,7 @@ export class OrderService {
                         country,
                         phoneNumber: input.phoneNumber || user?.phoneNumber || undefined,
                         email: user?.email || undefined,
+                        hostedCheckout: input.hostedCheckout,
                     });
 
                     // ── Gate: if payment initiation failed, roll back ──
@@ -1231,6 +1239,37 @@ export class OrderService {
                 deliveryWindowEnd: order.deliveryWindowEnd,
             },
         );
+
+        // And the same thing in writing, because a concierge order placed on
+        // the website belongs to somebody with no app: the delivery PIN the
+        // driver asks for at the door would otherwise be pushed to a phone
+        // with nothing installed on it, and the drop-off could not be
+        // completed. Best effort: a mail server that is down must not undo a
+        // payment that has already landed.
+        try {
+            const customer = await this.userRepo.findOne({ where: { id: order.customerId } });
+            if (customer?.email) {
+                const store = await this.merchantRepo.findOne({
+                    where: { userId: order.merchantId },
+                });
+                const base = (process.env.SHOP_BASE_URL || "https://shopvelodash.com").replace(/\/+$/, "");
+                const { EmailService } = await import("./email-service");
+                await EmailService.sendSameDayConfirmation({
+                    to: customer.email,
+                    orderNumber: order.orderNumber,
+                    storeName: store?.businessName ?? null,
+                    window,
+                    total: Number(order.totalAmount).toFixed(2),
+                    currency: order.currency,
+                    deliveryCode: order.deliveryCode,
+                    trackUrl: `${base}/same-day/order/${order.id}`,
+                });
+            }
+        } catch (e) {
+            log.warn("Concierge confirmation email failed (non-fatal)", {
+                orderId: order.id, error: (e as Error).message,
+            });
+        }
     }
 
     // ── Helpers ──────────────────────────────────────────────────────

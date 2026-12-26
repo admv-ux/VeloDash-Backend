@@ -641,7 +641,7 @@ export class ConciergeService {
                 { status: OrderStatus.PENDING_CONCIERGE },
                 { status: OrderStatus.ORDERED_AWAITING_PREP },
             ],
-            relations: { customer: true, merchant: { merchantProfile: true } },
+            relations: { customer: { buyerProfile: true }, merchant: { merchantProfile: true } },
             order: { deliveryWindowStart: { direction: "ASC", nulls: "LAST" }, createdAt: "ASC" },
         });
     }
@@ -661,7 +661,7 @@ export class ConciergeService {
                 driverId: IsNull(),
                 conciergeUnclaimedAlertAt: Not(IsNull()),
             },
-            relations: { customer: true, merchant: { merchantProfile: true } },
+            relations: { customer: { buyerProfile: true }, merchant: { merchantProfile: true } },
             order: { deliveryWindowEnd: { direction: "ASC", nulls: "LAST" } },
         });
     }
@@ -678,7 +678,7 @@ export class ConciergeService {
                 status: OrderStatus.DRIVER_ASSIGNED,
                 conciergeStoreDelayReportedAt: Not(IsNull()),
             },
-            relations: { customer: true, merchant: { merchantProfile: true } },
+            relations: { customer: { buyerProfile: true }, merchant: { merchantProfile: true } },
             order: { conciergeStoreDelayReportedAt: "ASC" },
         });
     }
@@ -1269,7 +1269,7 @@ export class ConciergeService {
                 conciergeArrivedAt: Not(IsNull()),
                 conciergeCheckedInAt: IsNull(),
             },
-            relations: { customer: true, merchant: { merchantProfile: true } },
+            relations: { customer: { buyerProfile: true }, merchant: { merchantProfile: true } },
             order: { conciergeArrivedAt: "ASC" },
         });
     }
@@ -1613,7 +1613,11 @@ export class ConciergeService {
         if (opts.status) where.status = opts.status;
         return this.orderRepo.find({
             where,
-            relations: { customer: true, driver: true, merchant: { merchantProfile: true } },
+            relations: {
+                customer: { buyerProfile: true },
+                driver: { driverProfile: true, buyerProfile: true },
+                merchant: { merchantProfile: true },
+            },
             order: { createdAt: "DESC" },
             take: limit,
         });

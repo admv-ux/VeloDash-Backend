@@ -520,6 +520,18 @@ export class PaymentService {
         country?: string;
         email?: string;
         phoneNumber?: string;
+        /**
+         * Pay on a web page we send the shopper to, rather than in the app.
+         *
+         * The app's card flow hands Paystack a redirect and converts the
+         * charge into the settlement currency on the way. That is wrong for
+         * somebody buying groceries in Florida on a website: they would see
+         * a foreign-currency charge from a gateway their card may refuse.
+         * When this is set the charge goes through Stripe hosted Checkout in
+         * the order's own currency, which is the rail shopvelodash.com
+         * already runs on.
+         */
+        hostedCheckout?: { successUrl: string; cancelUrl: string; description?: string };
     }): Promise<PaymentResult> {
         const { orderId, userId, amount, method } = params;
         const country = params.country || "GH";
@@ -559,7 +571,13 @@ export class PaymentService {
                 return this.processMomoPayment(saved, reference, params, provider, currency);
 
             case PaymentMethodType.CARD:
-                return this.processCardViaPaystack(saved, reference, params, provider, currency);
+                return params.hostedCheckout
+                    ? this.processCardViaStripeCheckout(saved, reference, {
+                        amount,
+                        email: params.email,
+                        hostedCheckout: params.hostedCheckout,
+                    }, currency)
+                    : this.processCardViaPaystack(saved, reference, params, provider, currency);
 
             case PaymentMethodType.WALLET:
                 return this.processWalletPayment(saved, reference, userId, amount);
@@ -569,6 +587,90 @@ export class PaymentService {
 
             default:
                 throw new Error(`Unsupported payment method: ${method}`);
+        }
+    }
+
+    /**
+     * Card payment on a page we send the shopper to, through Stripe.
+     *
+     * The PaymentIntent the session opens carries this payment's id in its
+     * own metadata, which is the whole reason nothing else had to change:
+     * `payment_intent.succeeded` already looks for exactly that and runs the
+     * order's paid side effects. A hosted session with the id only on the
+     * session would confirm nothing.
+     */
+    private async processCardViaStripeCheckout(
+        payment: Payment,
+        reference: string,
+        params: {
+            amount: number;
+            email?: string;
+            hostedCheckout: { successUrl: string; cancelUrl: string; description?: string };
+        },
+        currency: string,
+    ): Promise<PaymentResult> {
+        const stripe = paymentProviderRegistry.getStripeProvider().client;
+        const meta = {
+            paymentId: payment.id,
+            orderId: payment.orderId ?? "",
+            reference,
+        };
+        try {
+            const session = await stripe.checkout.sessions.create({
+                mode: "payment",
+                // Priced as one line, because the breakdown the shopper
+                // agreed to is on our own page and on the order. Two places
+                // showing a subtotal is two places to disagree.
+                line_items: [{
+                    quantity: 1,
+                    price_data: {
+                        currency: currency.toLowerCase(),
+                        unit_amount: Math.round(params.amount * 100),
+                        product_data: {
+                            name: params.hostedCheckout.description || "VeloDash order",
+                        },
+                    },
+                }],
+                customer_email: params.email || undefined,
+                client_reference_id: reference,
+                success_url: params.hostedCheckout.successUrl,
+                cancel_url: params.hostedCheckout.cancelUrl,
+                metadata: meta,
+                payment_intent_data: { metadata: meta },
+            });
+
+            payment.provider = "stripe";
+            payment.providerRef = session.id;
+            payment.providerStatus = "pending";
+            await this.paymentRepo.save(payment);
+            log.info("Card payment initiated via Stripe Checkout", {
+                paymentId: payment.id, sessionId: session.id, reference,
+            });
+            paymentEventsTotal.inc({ method: "card", status: "pending" });
+
+            return {
+                success: true,
+                paymentId: payment.id,
+                reference,
+                status: payment.status,
+                authorizationUrl: session.url || undefined,
+                message: "Complete your payment in the page that opens.",
+            };
+        } catch (e) {
+            payment.status = PaymentRecordStatus.FAILED;
+            payment.providerStatus = (e as Error).message.slice(0, 200);
+            await this.paymentRepo.save(payment);
+            log.error("Stripe hosted checkout failed", {
+                paymentId: payment.id, error: (e as Error).message,
+            });
+            paymentEventsTotal.inc({ method: "card", status: "failed" });
+            return {
+                success: false,
+                paymentId: payment.id,
+                reference,
+                status: PaymentRecordStatus.FAILED,
+                message: "Could not start the card payment. Please try again.",
+            };
         }
     }
 

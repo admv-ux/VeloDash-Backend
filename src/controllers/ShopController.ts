@@ -5,6 +5,8 @@ import { ShopCheckoutService, CheckoutError } from "../services/shop/shop-checko
 import { emailCaptureService, CaptureError } from "../services/shop/email-capture-service";
 import { merchantAccessService } from "../services/merchant-access-service";
 import { conciergeService } from "../services/concierge-service";
+import { sameDayOrderService, SameDayError } from "../services/shop/same-day-order-service";
+import { PlacesService } from "../services/places-service";
 import {
     LAUNCH_AREAS,
     launchAreaForZip,
@@ -21,6 +23,7 @@ export class ShopController {
     private catalog = new ShopCatalogService();
     private applications = new MerchantApplicationService();
     private checkout = new ShopCheckoutService();
+    private places = new PlacesService();
 
     /**
      * Where Stripe sends the shopper back to. Built here, never taken from the
@@ -280,6 +283,141 @@ export class ShopController {
             res.status(500).json({ message: "Could not load same day coverage" });
         }
     };
+
+    // ── Same Day ordering from the website ───────────────────────────
+    //
+    // Public and guest friendly, like the rest of this controller. Every
+    // price, fee and rule is recomputed server side from our own records,
+    // and the order that comes out is an ordinary concierge order on the
+    // same desk queue as one placed in the app.
+
+    /** GET /shop/same-day/stores?zip= - the shops a zip can order from. */
+    sameDayStores = async (req: Request, res: Response) => {
+        try {
+            const stores = await sameDayOrderService.stores(String(req.query.zip || ""));
+            res.json({ stores, total: stores.length });
+        } catch (e) {
+            this.sameDayFail(res, e, "Could not load shops");
+        }
+    };
+
+    /** GET /shop/same-day/stores/:id/shelf - one shop's items. */
+    sameDayShelf = async (req: Request, res: Response) => {
+        try {
+            res.json(await sameDayOrderService.shelf(req.params.id, {
+                search: req.query.search as string,
+                limit: Number(req.query.limit) || undefined,
+                offset: Number(req.query.offset) || undefined,
+            }));
+        } catch (e) {
+            this.sameDayFail(res, e, "Could not load the shelf");
+        }
+    };
+
+    /** GET /shop/same-day/stores/:id/windows - slots this shop can serve. */
+    sameDayWindows = async (req: Request, res: Response) => {
+        try {
+            res.json({ windows: await sameDayOrderService.windows(req.params.id) });
+        } catch (e) {
+            this.sameDayFail(res, e, "Could not load delivery windows");
+        }
+    };
+
+    /** POST /shop/same-day/checkout - place it and hand back a page to pay on. */
+    sameDayCheckout = async (req: Request, res: Response) => {
+        try {
+            const out = await sameDayOrderService.checkout({
+                storeId: String(req.body?.storeId || ""),
+                lines: req.body?.items,
+                contact: req.body?.contact || {},
+                deliveryAddress: req.body?.deliveryAddress,
+                deliveryLat: req.body?.deliveryLat,
+                deliveryLng: req.body?.deliveryLng,
+                deliveryNote: req.body?.deliveryNote,
+                windowStart: req.body?.windowStart,
+                windowEnd: req.body?.windowEnd,
+                substitutionPreference: req.body?.substitutionPreference,
+                substitutionNote: req.body?.substitutionNote,
+            });
+            res.status(201).json(out);
+        } catch (e) {
+            this.sameDayFail(res, e, "Could not place the order");
+        }
+    };
+
+    /**
+     * GET /shop/same-day/orders/:id - what the shopper may see.
+     *
+     * Also answers to ?session=cs_... which is what Stripe returns to, since
+     * the order id does not exist when the payment page is opened.
+     */
+    sameDayOrder = async (req: Request, res: Response) => {
+        try {
+            const session = req.query.session as string;
+            const order = session
+                ? await sameDayOrderService.orderForSession(session)
+                : await sameDayOrderService.publicOrder(String(req.params.id || ""));
+            if (!order) return res.status(404).json({ message: "Order not found" });
+            res.json({ order });
+        } catch (e) {
+            this.sameDayFail(res, e, "Could not load that order");
+        }
+    };
+
+    /**
+     * GET /shop/same-day/address?q= - address suggestions for the checkout.
+     *
+     * Proxied rather than called from the browser, because the key behind it
+     * is ours and a key in a page is a key anybody can spend.
+     */
+    sameDayAddressSuggest = async (req: Request, res: Response) => {
+        try {
+            const q = String(req.query.q || "").trim();
+            if (q.length < 3) return res.json({ suggestions: [] });
+            const predictions = await this.places.autocomplete(q, req.query.token as string);
+            res.json({
+                suggestions: predictions.slice(0, 6).map((p) => ({
+                    placeId: p.placeId,
+                    description: p.description,
+                })),
+            });
+        } catch (e) {
+            log.warn("Address suggest failed", { error: (e as Error).message });
+            // A dead suggestion box must not stop a checkout; the page falls
+            // back to saying it could not look the address up.
+            res.json({ suggestions: [] });
+        }
+    };
+
+    /** GET /shop/same-day/address/:placeId - the coordinates a job needs. */
+    sameDayAddressDetails = async (req: Request, res: Response) => {
+        try {
+            const details = await this.places.getPlaceDetails(
+                req.params.placeId,
+                req.query.token as string,
+            );
+            res.json({
+                address: details.address,
+                lat: details.lat,
+                lng: details.lng,
+                country: details.country,
+                city: details.city,
+            });
+        } catch (e) {
+            log.warn("Address details failed", { error: (e as Error).message });
+            res.status(404).json({ message: "Could not find that address" });
+        }
+    };
+
+    /** One place where a Same Day failure decides its own status code. */
+    private sameDayFail(res: Response, e: unknown, fallback: string) {
+        if (e instanceof SameDayError) {
+            res.status(e.statusCode).json({ message: e.message });
+            return;
+        }
+        log.error(`${fallback} failed`, { error: (e as Error).message });
+        res.status(500).json({ message: fallback });
+    }
 
     /** GET /shop/shipping-countries - so the storefront can say where it ships. */
     getShippingCountries = async (_req: Request, res: Response) => {

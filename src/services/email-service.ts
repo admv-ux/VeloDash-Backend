@@ -394,6 +394,56 @@ export class EmailService {
         });
     }
 
+    /**
+     * "We have your order, here is when it lands, and here is your code."
+     *
+     * Needed because a Same Day order placed on the website belongs to
+     * somebody who has no app: the delivery PIN the driver asks for at the
+     * door is otherwise sent as a push notification to a phone with nothing
+     * installed on it, and the drop-off cannot be completed. App customers
+     * get this as well, and a written record of the window is no bad thing.
+     */
+    static async sendSameDayConfirmation(params: {
+        to: string;
+        orderNumber: string;
+        storeName: string | null;
+        window: string | null;
+        total: string;
+        currency: string;
+        deliveryCode: string | null;
+        trackUrl: string;
+    }): Promise<boolean> {
+        const number = this.esc(params.orderNumber);
+        const store = params.storeName ? this.esc(params.storeName) : "the shop";
+        const url = this.esc(params.trackUrl);
+        const windowLine = params.window
+            ? `<p style="margin:0 0 20px 0">It arrives between <strong>${this.esc(params.window)}</strong>.</p>`
+            : "";
+        const codeBlock = params.deliveryCode
+            ? `<p style="margin:0 0 8px 0">Give this code to your driver at the door:</p>
+            <p style="margin:0 0 20px 0"><span style="display:inline-block;border:2px dashed #123C86;border-radius:10px;padding:12px 24px;font-family:monospace;font-size:24px;font-weight:700;letter-spacing:4px;color:#123C86">${this.esc(params.deliveryCode)}</span></p>`
+            : "";
+        const inner = `<p style="margin:0 0 12px 0">Thank you. We are buying order <strong>#${number}</strong> from ${store} now.</p>
+            ${windowLine}
+            ${codeBlock}
+            <p style="margin:0 0 20px 0">Total: <strong>${this.esc(params.currency)} ${this.esc(params.total)}</strong></p>
+            <p style="margin:0 0 20px 0"><a href="${url}" style="background:#123C86;color:#ffffff;padding:12px 22px;border-radius:8px;text-decoration:none;display:inline-block">Track this order</a></p>
+            <p style="margin:0;font-size:13px;color:#54617A">VeloDash is an independent concierge and delivery service and is not affiliated with or endorsed by any store named here.</p>`;
+        const text = [
+            `Thank you. We are buying order #${params.orderNumber} from ${params.storeName || "the shop"} now.`,
+            params.window ? `It arrives between ${params.window}.` : "",
+            params.deliveryCode ? `Give this code to your driver at the door: ${params.deliveryCode}` : "",
+            `Total: ${params.currency} ${params.total}`,
+            `Track this order: ${params.trackUrl}`,
+        ].filter(Boolean).join("\n\n");
+        return this.send({
+            to: params.to,
+            subject: `Order #${params.orderNumber} confirmed`,
+            html: this.renderEmail("Order confirmed", inner, `Order #${params.orderNumber} confirmed`),
+            text,
+        });
+    }
+
     static async sendOrderConfirmation(to: string, orderId: string, total: string, currency: string): Promise<boolean> {
         const inner = `<p style="margin:0 0 12px 0">Your order <strong>#${orderId}</strong> has been confirmed.</p>
             <p style="margin:0">Total: <strong>${currency} ${total}</strong></p>`;

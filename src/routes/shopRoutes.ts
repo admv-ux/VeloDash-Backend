@@ -206,6 +206,33 @@ router.get("/sell-access", shop.sellAccess);
 router.get("/same-day", shop.sameDay);
 
 /**
+ * Same Day ordering from the website.
+ *
+ * Reads are open like the rest of the storefront. Placing an order opens a
+ * Stripe session and writes a row, so it is capped like the catalogue's own
+ * checkout, and the address proxy is capped harder still: it spends our
+ * Google key one call at a time and is the only thing here that costs money
+ * to be hammered.
+ */
+const addressLimiter = rateLimit({
+    windowMs: 15 * 60_000,
+    limit: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { message: "Too many address lookups. Please try again shortly." },
+});
+
+router.get("/same-day/stores", shop.sameDayStores);
+router.get("/same-day/stores/:id/shelf", shop.sameDayShelf);
+router.get("/same-day/stores/:id/windows", shop.sameDayWindows);
+router.get("/same-day/address", addressLimiter, shop.sameDayAddressSuggest);
+router.get("/same-day/address/:placeId", addressLimiter, shop.sameDayAddressDetails);
+router.post("/same-day/checkout", checkoutLimiter, shop.sameDayCheckout);
+// The session form comes first: Stripe returns to it with no order id.
+router.get("/same-day/orders", shop.sameDayOrder);
+router.get("/same-day/orders/:id", shop.sameDayOrder);
+
+/**
  * @openapi
  * /shop/subscribe:
  *   post:
